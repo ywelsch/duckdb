@@ -204,6 +204,11 @@ public:
 	//! Remove the row identifiers from all the indexes of the table
 	void RemoveFromIndexes(const QueryContext &context, Vector &row_identifiers, idx_t count,
 	                       IndexRemovalType removal_type, optional_idx checkpoint_id = optional_idx());
+	//! Remove every entry from all the indexes of the table at once, if possible; returns whether it did
+	bool TryRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx checkpoint_id,
+	                             transaction_t transaction_id);
+	//! Returns the number of rows that are not deleted by a committed transaction
+	idx_t GetCommittedRowCount();
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;

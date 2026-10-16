@@ -137,6 +137,8 @@ public:
 	virtual void DisownStorage(IndexLock &index_lock) DUCKDB_REQUIRES(index_lock);
 	//! Obtains a lock and calls DisownStorage while holding that lock.
 	void DisownStorage() DUCKDB_EXCLUDES(lock);
+	//! Returns whether the index holds no entries, or false if the index cannot tell. The index lock must be held.
+	virtual bool IsEmpty(IndexLock &index_lock) const DUCKDB_REQUIRES(index_lock);
 
 	//! Delete a chunk of entries from the index. The index lock must be held.
 	//! Returns the amount of rows successfully deleted from the index.

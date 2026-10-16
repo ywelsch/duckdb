@@ -194,6 +194,24 @@ void UndoBuffer::Commit(UndoBuffer::IteratorState &iterator_state, CommitInfo &i
 	active_transaction_state = info.active_transactions;
 
 	CommitState state(transaction, info.commit_id, active_transaction_state, CommitMode::COMMIT);
+	// Before any delete is committed: a table whose rows this transaction all deletes ends up with empty indexes.
+	reference_map_t<DataTable, idx_t> deleted_rows;
+	IteratorState delete_state;
+	IterateEntries(delete_state, [&](UndoFlags type, data_ptr_t data) {
+		if (type != UndoFlags::DELETE_TUPLE) {
+			return;
+		}
+		auto delete_info = reinterpret_cast<DeleteInfo *>(data);
+		auto &table = delete_info->table->GetStorage();
+		if (table.HasIndexes()) {
+			deleted_rows[table] += delete_info->count;
+		}
+	});
+	for (auto &entry : deleted_rows) {
+		if (entry.first.get().GetCommittedRowCount() == entry.second) {
+			state.AllowRemoveAll(entry.first.get());
+		}
+	}
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) { state.CommitEntry(type, data, info); });
 	state.Verify();
 }

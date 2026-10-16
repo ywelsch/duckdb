@@ -1279,6 +1279,15 @@ void DataTable::RemoveFromIndexes(const QueryContext &context, Vector &row_ident
 	row_groups->RemoveFromIndexes(context, info->indexes, row_identifiers, count, removal_type, active_checkpoint);
 }
 
+bool DataTable::TryRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx checkpoint_id,
+                                        transaction_t transaction_id) {
+	return info->indexes.TryRemoveAllFromIndexes(removal_type, checkpoint_id, transaction_id);
+}
+
+idx_t DataTable::GetCommittedRowCount() {
+	return row_groups->GetCommittedRowCount();
+}
+
 //===--------------------------------------------------------------------===//
 // Delete
 //===--------------------------------------------------------------------===//

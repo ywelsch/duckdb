@@ -70,6 +70,11 @@ void BoundIndex::DisownStorage() {
 	DisownStorage(index_lock);
 }
 
+bool BoundIndex::IsEmpty(IndexLock &index_lock) const {
+	index_lock.AssertHeld(*this);
+	return false;
+}
+
 idx_t BoundIndex::TryDelete(DataChunk &entries, Vector &row_identifiers, optional_ptr<SelectionVector> deleted_sel,
                             optional_ptr<SelectionVector> non_deleted_sel) {
 	IndexLock state(*this);

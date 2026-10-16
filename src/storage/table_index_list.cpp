@@ -170,6 +170,20 @@ void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const 
 	}
 }
 
+bool TableIndexList::TryRemoveAllFromIndexes(const IndexRemovalType removal_type, const optional_idx active_checkpoint,
+                                             const transaction_t transaction_id) {
+	annotated_lock_guard lock(index_entries_lock);
+	for (const auto &entry : index_entries) {
+		if (!entry->CanRemoveAll(removal_type, active_checkpoint, transaction_id)) {
+			return false;
+		}
+	}
+	for (const auto &entry : index_entries) {
+		entry->RemoveAll(removal_type, transaction_id);
+	}
+	return true;
+}
+
 void TableIndexList::RemoveIndex(idx_t index_oid) {
 	shared_ptr<IndexEntry> removed_entry;
 	{

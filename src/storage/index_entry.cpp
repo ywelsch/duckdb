@@ -7,6 +7,7 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/index_lock.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database.hpp"
@@ -269,6 +270,8 @@ static void ApplyIndexRemovalDuringCheckpoint(BoundIndex &index, IndexDeltas &de
 void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
                                  const optional_idx active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
+	// A row by row change to the deltas ends a wholesale ownership of "deleted_rows_in_use".
+	deleted_rows_owner = optional_idx();
 	if (!owned_index->IsBound()) {
 		// Buffer the delete: chunk is in table layout with all indexed columns populated.
 		owned_index->Cast<UnboundIndex>().BufferChunk(chunk, row_ids, BufferedIndexReplay::DEL_ENTRY);
@@ -287,6 +290,76 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 		ApplyIndexRemovalDuringCheckpoint(bound_index, deltas, chunk, row_ids, removal_type);
 	} else {
 		ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type);
+	}
+}
+
+bool IndexEntry::CanRemoveAll(const IndexRemovalType removal_type, const optional_idx active_checkpoint,
+                              const transaction_t transaction_id) const {
+	auto entry_lock = lock.GetSharedLock();
+	if (!owned_index->IsBound() || owned_index->GetIndexType() != ART::TYPE_NAME) {
+		return false;
+	}
+	auto &bound_index = owned_index->Cast<BoundIndex>();
+	const auto supports_delta_indexes = bound_index.SupportsDeltaIndexes();
+	switch (removal_type) {
+	case IndexRemovalType::MAIN_INDEX_ONLY:
+		return !supports_delta_indexes || !deltas.ShouldUse(active_checkpoint);
+	case IndexRemovalType::MAIN_INDEX: {
+		if (!supports_delta_indexes) {
+			return true;
+		}
+		if (deltas.ShouldUse(active_checkpoint)) {
+			return false;
+		}
+		// The removed rows can only move into "deleted_rows_in_use" at once if it is empty.
+		auto deleted_rows = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE);
+		if (!deleted_rows) {
+			return true;
+		}
+		IndexLock deleted_rows_lock(*deleted_rows);
+		return deleted_rows->IsEmpty(deleted_rows_lock);
+	}
+	case IndexRemovalType::DELETED_ROWS_IN_USE:
+		return !supports_delta_indexes ||
+		       (deleted_rows_owner.IsValid() && deleted_rows_owner.GetIndex() == transaction_id);
+	default:
+		return false;
+	}
+}
+
+void IndexEntry::RemoveAll(const IndexRemovalType removal_type, const transaction_t transaction_id) {
+	auto entry_lock = lock.GetExclusiveLock();
+	auto &bound_index = owned_index->Cast<BoundIndex>();
+	switch (removal_type) {
+	case IndexRemovalType::MAIN_INDEX_ONLY:
+		bound_index.ResetStorage();
+		break;
+	case IndexRemovalType::MAIN_INDEX: {
+		if (!bound_index.SupportsDeltaIndexes()) {
+			bound_index.ResetStorage();
+			break;
+		}
+		// Move the whole main index into the empty "deleted_rows_in_use" instead of row by row.
+		auto &deleted_rows = deltas.GetOrCreate(bound_index, IndexDeltaType::DELETED_ROWS_IN_USE);
+		IndexLock deleted_rows_lock(deleted_rows);
+		IndexLock index_lock(bound_index);
+		// Resetting drops leftover empty buffers, so the merge keeps the buffer ids of the moved nodes.
+		deleted_rows.ResetStorage(deleted_rows_lock);
+		if (!deleted_rows.MergeIndexes(deleted_rows_lock, bound_index)) {
+			throw InternalException("Failed to move the removed rows into deleted_rows_in_use");
+		}
+		bound_index.ResetStorage(index_lock);
+		deleted_rows_owner = transaction_id;
+		break;
+	}
+	case IndexRemovalType::DELETED_ROWS_IN_USE:
+		if (auto deleted_rows = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE)) {
+			deleted_rows->ResetStorage();
+		}
+		deleted_rows_owner = optional_idx();
+		break;
+	default:
+		throw InternalException("Unsupported IndexRemovalType for RemoveAll");
 	}
 }
 

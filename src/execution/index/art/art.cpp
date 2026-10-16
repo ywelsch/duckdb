@@ -667,6 +667,11 @@ void ART::DisownStorage(IndexLock &index_lock) {
 	tree.Clear();
 }
 
+bool ART::IsEmpty(IndexLock &index_lock) const {
+	index_lock.AssertHeld(*this);
+	return !tree.HasMetadata();
+}
+
 idx_t ART::TryDelete(IndexLock &state, DataChunk &entries, Vector &row_ids, optional_ptr<SelectionVector> deleted_sel,
                      optional_ptr<SelectionVector> non_deleted_sel) {
 	state.AssertHeld(*this);

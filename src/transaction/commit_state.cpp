@@ -67,13 +67,43 @@ bool CommitDropState::Empty() const {
 // IndexDataRemover
 //===--------------------------------------------------------------------===//
 IndexDataRemover::IndexDataRemover(DuckTransaction &transaction_p, QueryContext context, IndexRemovalType removal_type)
-    : transaction(transaction_p), context(context), removal_type(removal_type) {
+    : transaction(transaction_p), context(context), removal_type(removal_type),
+      remove_all_any_table(removal_type == IndexRemovalType::DELETED_ROWS_IN_USE) {
+}
+
+void IndexDataRemover::AllowRemoveAll(DataTable &table) {
+	remove_all_tables.insert(make_pair(reference<DataTable>(table), RemoveAllState::PENDING));
+}
+
+bool IndexDataRemover::TryRemoveAll(DataTable &table) {
+	auto entry = remove_all_tables.find(table);
+	if (entry == remove_all_tables.end()) {
+		if (!remove_all_any_table) {
+			return false;
+		}
+		entry = remove_all_tables.insert(make_pair(reference<DataTable>(table), RemoveAllState::PENDING)).first;
+	}
+	if (entry->second == RemoveAllState::PENDING) {
+		auto checkpoint_id = transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
+		auto removed = table.TryRemoveAllFromIndexes(removal_type, checkpoint_id, transaction.GetTransactionId());
+		entry->second = removed ? RemoveAllState::REMOVED : RemoveAllState::NOT_POSSIBLE;
+#ifdef DEBUG
+		if (removed) {
+			verify_indexes.insert(make_pair(reference<DataTable>(table), table.GetDataTableInfo()));
+		}
+#endif
+	}
+	return entry->second == RemoveAllState::REMOVED;
 }
 
 void IndexDataRemover::PushDelete(DeleteInfo &info) {
 	auto &version_table = info.table->GetStorage();
 	if (!version_table.HasIndexes()) {
 		// this table has no indexes: no cleanup to be done
+		return;
+	}
+	if (TryRemoveAll(version_table)) {
+		// all index entries of the table were removed at once
 		return;
 	}
 
@@ -103,6 +133,10 @@ void IndexDataRemover::Verify() {
 
 void CommitState::Verify() {
 	index_data_remover.Verify();
+}
+
+void CommitState::AllowRemoveAll(DataTable &table) {
+	index_data_remover.AllowRemoveAll(table);
 }
 
 void IndexDataRemover::Flush(DataTable &table, row_t *row_numbers, idx_t count) {

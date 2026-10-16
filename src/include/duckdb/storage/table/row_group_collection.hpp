@@ -77,6 +77,8 @@ public:
 
 public:
 	idx_t GetTotalRows() const;
+	//! Returns the number of rows that are not deleted by a committed transaction
+	idx_t GetCommittedRowCount();
 	idx_t GetNextRowId() const;
 	idx_t GetRowGroupCount() const;
 	Allocator &GetAllocator() const;

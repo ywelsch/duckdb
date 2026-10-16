@@ -124,6 +124,11 @@ public:
 	//! Applies a removal or removal rollback to the physical index and its deltas.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                     optional_idx active_checkpoint);
+	//! Returns whether RemoveAll can apply the removal of every index entry at once.
+	bool CanRemoveAll(IndexRemovalType removal_type, optional_idx active_checkpoint,
+	                  transaction_t transaction_id) const;
+	//! Applies the removal of every index entry at once, without visiting individual rows.
+	void RemoveAll(IndexRemovalType removal_type, transaction_t transaction_id);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the physical index matches the foreign key columns and role.
@@ -207,6 +212,8 @@ private:
 	//! The physical index owned by this stable logical entry.
 	unique_ptr<Index> owned_index;
 	IndexDeltas deltas;
+	//! The transaction whose removed rows are all of "deleted_rows_in_use", if it moved them there at once.
+	optional_idx deleted_rows_owner;
 };
 
 template <class TARGET>

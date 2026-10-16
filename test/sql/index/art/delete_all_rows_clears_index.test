@@ -1,0 +1,227 @@
+# name: test/sql/index/art/delete_all_rows_clears_index.test
+# description: A commit that deletes every row of a table clears its indexes at once; constraints stay enforced
+# group: [art]
+
+load __TEST_DIR__/delete_all_rows_clears_index.db
+
+statement ok
+SET GLOBAL checkpoint_threshold = '10GB';
+
+# Two unique indexes and a unique column with NULLs, which the index does not store.
+statement ok
+CREATE TABLE t (id BIGINT PRIMARY KEY, s VARCHAR UNIQUE, n INTEGER UNIQUE);
+
+statement ok
+CREATE MACRO fill(lo, hi) AS TABLE
+SELECT i, 'value_' || i, CASE WHEN i % 3 = 0 THEN NULL ELSE i END FROM range(lo, hi) r(i);
+
+statement ok
+INSERT INTO t SELECT * FROM fill(0, 50000);
+
+# No other transaction: the indexes are reset.
+statement ok
+TRUNCATE t;
+
+statement ok
+INSERT INTO t SELECT * FROM fill(0, 50000);
+
+statement error
+INSERT INTO t VALUES (7, 'other', NULL);
+----
+Duplicate key
+
+statement error
+INSERT INTO t VALUES (-1, 'value_7', NULL);
+----
+Duplicate key
+
+statement error
+INSERT INTO t VALUES (-1, 'other', 8);
+----
+Duplicate key
+
+# A persisted index, loaded from disk after a restart.
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+DELETE FROM t;
+
+statement ok
+INSERT INTO t SELECT * FROM fill(0, 50000);
+
+statement error
+INSERT INTO t VALUES (49999, 'other', NULL);
+----
+Duplicate key
+
+# The same changes replayed from the WAL.
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+SET GLOBAL checkpoint_threshold = '10GB';
+
+statement ok
+DELETE FROM t;
+
+statement ok
+INSERT INTO t SELECT * FROM fill(0, 50000);
+
+restart
+
+query I
+SELECT count(*) FROM t;
+----
+50000
+
+statement error
+INSERT INTO t VALUES (49999, 'other', NULL);
+----
+Duplicate key
+
+statement ok
+PRAGMA enable_checkpoint_on_shutdown;
+
+statement ok
+SET GLOBAL checkpoint_threshold = '10GB';
+
+# Another transaction is open: the removed keys move into deleted_rows_in_use at once, and its cleanup resets it.
+statement ok con2
+BEGIN;
+
+query I con2
+SELECT count(*) FROM t;
+----
+50000
+
+statement ok con1
+TRUNCATE t;
+
+query I con2
+SELECT count(*) FROM t;
+----
+50000
+
+# The old snapshot can still insert a key that only it sees, as before.
+statement ok con2
+INSERT INTO t VALUES (5, 'new5', NULL);
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+INSERT INTO t SELECT * FROM fill(0, 50000) WHERE i <> 5;
+
+query I con1
+SELECT count(*) FROM t;
+----
+50000
+
+statement error con1
+INSERT INTO t VALUES (7, 'other', NULL);
+----
+Duplicate key
+
+# deleted_rows_in_use changes row by row before the cleanup, so the cleanup removes the moved keys row by row.
+statement ok con2
+BEGIN;
+
+query I con2
+SELECT count(*) FROM t;
+----
+50000
+
+statement ok con1
+TRUNCATE t;
+
+statement ok con1
+INSERT INTO t SELECT * FROM fill(100000, 101000);
+
+statement ok con1
+DELETE FROM t WHERE id < 100500;
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+INSERT INTO t SELECT * FROM fill(0, 50000);
+
+query I con1
+SELECT count(*) FROM t;
+----
+50500
+
+statement error con1
+INSERT INTO t VALUES (100700, 'other', NULL);
+----
+Duplicate key
+
+# Deleting everything and inserting in the same transaction keeps the new keys.
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM t;
+
+statement ok con1
+INSERT INTO t SELECT * FROM fill(0, 1000);
+
+statement ok con1
+COMMIT;
+
+query I con1
+SELECT count(*) FROM t;
+----
+1000
+
+statement error con1
+INSERT INTO t VALUES (500, 'other', NULL);
+----
+Duplicate key
+
+statement ok con1
+INSERT INTO t SELECT * FROM fill(1000, 2000);
+
+# A row committed after the deleting transaction started stays in the indexes.
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM t;
+
+statement ok con2
+INSERT INTO t VALUES (999999, 'late', NULL);
+
+statement ok con1
+COMMIT;
+
+query I con1
+SELECT count(*) FROM t;
+----
+1
+
+statement error con1
+INSERT INTO t VALUES (999999, 'other', NULL);
+----
+Duplicate key
+
+statement ok con1
+INSERT INTO t SELECT * FROM fill(0, 2000);
+
+# A rolled back delete leaves the indexes intact.
+statement ok con1
+BEGIN;
+
+statement ok con1
+DELETE FROM t;
+
+statement ok con1
+ROLLBACK;
+
+statement error con1
+INSERT INTO t VALUES (1999, 'other', NULL);
+----
+Duplicate key

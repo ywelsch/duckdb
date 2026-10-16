@@ -160,6 +160,15 @@ idx_t RowGroupCollection::GetTotalRows() const {
 	return total_rows.load();
 }
 
+idx_t RowGroupCollection::GetCommittedRowCount() {
+	idx_t committed_rows = 0;
+	auto row_groups = GetRowGroups();
+	for (auto &entry : row_groups->SegmentNodes()) {
+		committed_rows += entry.GetNode().GetCommittedRowCount();
+	}
+	return committed_rows;
+}
+
 idx_t RowGroupCollection::GetNextRowId() const {
 	return next_row_id.load();
 }
