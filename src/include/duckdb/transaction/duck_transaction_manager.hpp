@@ -51,7 +51,7 @@ public:
 	Transaction &StartTransaction(Context &context, MetaTransaction &meta_transaction) override;
 	//! Commit the given transaction
 	ErrorData CommitTransaction(ClientContext &context, Transaction &transaction) override;
-	//! Commit; unless commit_sync_mode is CALLER, a commit that needs a WAL sync parks until a sync covers it
+	//! Commit; a commit that needs a WAL sync parks until a sync covers it, with CALLER only behind another sync
 	bool TryCommitTransaction(ClientContext &context, Transaction &transaction, const InterruptState &interrupt_state,
 	                          ErrorData &error) override;
 	//! Sync the WAL over every published commit that is not durable, and wake the parked ones. Lets an embedder
@@ -192,6 +192,14 @@ private:
 	vector<InterruptState> CompleteSync(WriteAheadLog &wal, const ErrorData &sync_error);
 	//! No committer is in its own sync and no other sync runs, so the WAL can be replaced
 	bool NoSyncsRunning();
+	//! Whether a committer other than exclude is in its own sync, another thread syncs, or the sync task is scheduled
+	bool SyncRunning(optional_ptr<DuckTransaction> exclude = nullptr);
+	//! Whether a parked commit can rely on another thread to sync for it, per commit_sync_mode
+	bool CanAwaitSync(ClientContext &context);
+	//! Take the callbacks of the parked commits that are not being called back already
+	void TakeParkedCallbacks(vector<InterruptState> &to_wake);
+	//! When no sync runs anymore, wake the parked commits so that one leads the next sync
+	void WakeIfLeaderless(vector<InterruptState> &to_wake);
 	//! Schedule the sync task unless it is scheduled already. False if it cannot run. Caller holds the transaction lock
 	bool EnsureSyncTask();
 	//! The sync task: sync until no published commit awaits durability

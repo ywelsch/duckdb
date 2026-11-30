@@ -275,7 +275,7 @@
     },
     {
         "name": "commit_sync_mode",
-        "description": "Which thread syncs the WAL for a COMMIT statement: CALLER (the thread that runs it), BACKGROUND (a background task, while the COMMIT's task is parked) or EXTERNAL (the embedder, through DuckTransactionManager::SyncCommits).",
+        "description": "Which thread syncs the WAL for a COMMIT statement: CALLER (the thread that runs it, which parks instead while another commit's sync runs), BACKGROUND (a background task, while the COMMIT's task is parked) or EXTERNAL (the embedder, through DuckTransactionManager::SyncCommits).",
         "type": "ENUM<CommitSyncMode>",
         "scope": "global",
         "default_value": "CALLER"

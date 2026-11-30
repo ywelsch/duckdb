@@ -427,9 +427,53 @@ bool DuckTransactionManager::SyncCommits() {
 	return SyncPublishedCommits(guard);
 }
 
+bool DuckTransactionManager::SyncRunning(optional_ptr<DuckTransaction> exclude) {
+	if (external_syncs > 0 || sync_task_scheduled) {
+		return true;
+	}
+	for (auto &active_transaction : active_transactions) {
+		if (active_transaction->wal_sync_offset != 0 && active_transaction.get() != exclude.get() &&
+		    awaiting_commits.find(*active_transaction) == awaiting_commits.end()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool DuckTransactionManager::CanAwaitSync(ClientContext &context) {
+	switch (Settings::Get<CommitSyncModeSetting>(context)) {
+	case CommitSyncMode::CALLER:
+		// a running sync covers it, or wakes it when it ends so that it leads the next one
+		return SyncRunning();
+	case CommitSyncMode::BACKGROUND:
+		return EnsureSyncTask();
+	case CommitSyncMode::EXTERNAL:
+		// the embedder syncs through SyncCommits
+		return true;
+	default:
+		throw InternalException("Unrecognized CommitSyncMode");
+	}
+}
+
+void DuckTransactionManager::TakeParkedCallbacks(vector<InterruptState> &to_wake) {
+	for (auto &entry : awaiting_commits) {
+		auto &callback = entry.second->sync_callback;
+		if (callback.CanCallback()) {
+			to_wake.push_back(std::move(callback));
+			callback = InterruptState();
+		}
+	}
+}
+
+void DuckTransactionManager::WakeIfLeaderless(vector<InterruptState> &to_wake) {
+	if (!SyncRunning()) {
+		// nothing syncs for the parked commits that the last sync did not cover: one of them leads
+		TakeParkedCallbacks(to_wake);
+	}
+}
+
 bool DuckTransactionManager::EnsureSyncTask() {
-	if (sync_task_scheduled || Settings::Get<CommitSyncModeSetting>(db.GetDatabase()) == CommitSyncMode::EXTERNAL) {
-		// with EXTERNAL, the embedder syncs through SyncCommits
+	if (sync_task_scheduled) {
 		return true;
 	}
 	auto &scheduler = TaskScheduler::GetScheduler(db.GetDatabase());
@@ -460,13 +504,7 @@ void DuckTransactionManager::RunSyncTask() {
 		if (!t_lock.owns_lock()) {
 			t_lock.lock();
 		}
-		for (auto &entry : awaiting_commits) {
-			auto &callback = entry.second->sync_callback;
-			if (callback.CanCallback()) {
-				to_wake.push_back(std::move(callback));
-				callback = InterruptState();
-			}
-		}
+		TakeParkedCallbacks(to_wake);
 		sync_task_scheduled = false;
 		t_lock.unlock();
 		for (auto &callback : to_wake) {
@@ -503,6 +541,7 @@ bool DuckTransactionManager::SyncPublishedCommits(unique_lock<mutex> &t_lock) {
 	t_lock.lock();
 	external_syncs--;
 	auto to_wake = CompleteSync(wal, sync_error);
+	WakeIfLeaderless(to_wake);
 	bool notify_others = NoSyncsRunning();
 	t_lock.unlock();
 	if (notify_others) {
@@ -534,16 +573,9 @@ vector<InterruptState> DuckTransactionManager::CompleteSync(WriteAheadLog &wal, 
 		sync_failure = sync_error;
 	}
 	vector<InterruptState> to_wake;
-	if (durable_bound == previous_bound && !sync_error.HasError()) {
-		return to_wake;
-	}
-	// each woken commit checks for itself whether it is done
-	for (auto &entry : awaiting_commits) {
-		auto &callback = entry.second->sync_callback;
-		if (callback.CanCallback()) {
-			to_wake.push_back(std::move(callback));
-			callback = InterruptState();
-		}
+	if (durable_bound != previous_bound || sync_error.HasError()) {
+		// each woken commit checks for itself whether it is done
+		TakeParkedCallbacks(to_wake);
 	}
 	return to_wake;
 }
@@ -607,26 +639,25 @@ bool DuckTransactionManager::TryCommitTransaction(ClientContext &context, Transa
 		unique_lock<mutex> t_lock(transaction_lock);
 		return AwaitSync(context, transaction, t_lock, interrupt_state, error);
 	}
-	if (Settings::Get<CommitSyncModeSetting>(context) == CommitSyncMode::CALLER) {
-		error = CommitTransaction(context, transaction);
-		return true;
-	}
 	auto commit = make_uniq<PublishedCommit>(transaction);
 	error = PublishCommit(context, *commit);
-	if (!commit->wal || commit->checkpoint_decision.can_checkpoint) {
-		// nothing to wait for, or it checkpoints on this thread anyway
-		if (commit->wal) {
-			D_ASSERT(!error.HasError());
-			error = SyncCommit(*commit);
+	// a commit that checkpoints keeps its thread busy anyway
+	if (commit->wal && !commit->checkpoint_decision.can_checkpoint) {
+		unique_lock<mutex> t_lock(transaction_lock);
+		// with CALLER, it parks only behind another sync, and otherwise leads one as a blocking commit does
+		if (Settings::Get<CommitSyncModeSetting>(context) != CommitSyncMode::CALLER || SyncRunning(transaction)) {
+			// a parked commit holds no locks: the commit lock is thread-affine
+			D_ASSERT(!error.HasError() && !commit->commit_lock.owns_lock() && !commit->checkpoint_lock);
+			awaiting_commits[transaction] = std::move(commit);
+			return AwaitSync(context, transaction, t_lock, interrupt_state, error);
 		}
-		FinishCommit(context, *commit, error);
-		return true;
 	}
-	// a parked commit holds no locks: the commit lock is thread-affine
-	D_ASSERT(!error.HasError() && !commit->commit_lock.owns_lock() && !commit->checkpoint_lock);
-	unique_lock<mutex> t_lock(transaction_lock);
-	awaiting_commits[transaction] = std::move(commit);
-	return AwaitSync(context, transaction, t_lock, interrupt_state, error);
+	if (commit->wal) {
+		D_ASSERT(!error.HasError());
+		error = SyncCommit(*commit);
+	}
+	FinishCommit(context, *commit, error);
+	return true;
 }
 
 bool DuckTransactionManager::AwaitSync(ClientContext &context, DuckTransaction &transaction, unique_lock<mutex> &t_lock,
@@ -635,8 +666,8 @@ bool DuckTransactionManager::AwaitSync(ClientContext &context, DuckTransaction &
 	// nobody may call back the task that is running this
 	awaiting_commits[transaction]->sync_callback = InterruptState();
 	auto commit = TakeSyncedCommit(transaction, error);
-	if (!commit && interrupt_state && !EnsureSyncTask()) {
-		// no task can sync for it: sync on this thread
+	if (!commit && interrupt_state && !CanAwaitSync(context)) {
+		// nothing else syncs for it: sync on this thread
 		interrupt_state = nullptr;
 	}
 	while (!commit && !interrupt_state) {
@@ -859,6 +890,7 @@ ErrorData DuckTransactionManager::SyncCommit(PublishedCommit &commit) {
 	unique_lock<mutex> t_lock(transaction_lock);
 	auto to_wake = CompleteSync(*commit.wal, error);
 	QueueCleanup(RemoveTransaction(commit.transaction, commit.store_transaction, CreateCleanupInfo()));
+	WakeIfLeaderless(to_wake);
 	bool notify_others = NoSyncsRunning();
 	t_lock.unlock();
 	if (notify_others) {

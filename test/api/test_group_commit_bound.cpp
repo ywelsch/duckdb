@@ -268,6 +268,48 @@ TEST_CASE("By default a COMMIT statement syncs on its own thread", "[api][group_
 	REQUIRE(ScalarValue(setup, "SELECT count(*) FROM t") == 1);
 }
 
+TEST_CASE("By default a COMMIT statement parks behind another commit's sync and then leads", "[api][group_commit]") {
+	GatedDatabase gated("group_commit_caller_follower.db");
+	Connection setup(*gated.db);
+	Setup(setup);
+	REQUIRE_NO_FAIL(setup.Query("RESET commit_sync_mode"));
+
+	Connection committer(*gated.db);
+	REQUIRE_NO_FAIL(committer.Query("BEGIN"));
+	REQUIRE_NO_FAIL(committer.Query("INSERT INTO t VALUES (1000)"));
+	gated.StartWriter("INSERT INTO t SELECT * FROM range(100)");
+	// the writer's fsync is in flight: the COMMIT parks instead of waiting for it on its thread
+	auto commit = SubmitParkedCommit(committer);
+
+	// the writer's sync started before this commit published, so it leads the next one when resumed
+	REQUIRE(gated.FinishWriter());
+	commit->Complete();
+	REQUIRE_NO_FAIL(*commit);
+	REQUIRE(ScalarValue(setup, "SELECT count(*) FROM t") == 101);
+}
+
+TEST_CASE("By default a checkpoint syncs for a parked COMMIT that nobody resumes", "[api][group_commit]") {
+	GatedDatabase gated("group_commit_caller_checkpoint.db");
+	Connection setup(*gated.db);
+	Setup(setup);
+	REQUIRE_NO_FAIL(setup.Query("RESET commit_sync_mode"));
+
+	Connection committer(*gated.db);
+	REQUIRE_NO_FAIL(committer.Query("BEGIN"));
+	REQUIRE_NO_FAIL(committer.Query("INSERT INTO t VALUES (1000)"));
+	gated.StartWriter("INSERT INTO t SELECT * FROM range(100)");
+	auto commit = SubmitParkedCommit(committer);
+
+	// the writer's sync does not cover the parked commit; with no worker threads its task is not run again
+	REQUIRE(gated.FinishWriter());
+	REQUIRE(ScalarValue(setup, "SELECT count(*) FROM t") == 100);
+	// the checkpoint drains the WAL before replacing it: it syncs for the parked commit instead of waiting for it
+	REQUIRE_NO_FAIL(setup.Query("CHECKPOINT"));
+	REQUIRE(ScalarValue(setup, "SELECT count(*) FROM t") == 101);
+	commit->Complete();
+	REQUIRE_NO_FAIL(*commit);
+}
+
 TEST_CASE("A COMMIT statement parks until the sync task covers it", "[api][group_commit]") {
 	GatedDatabase gated("group_commit_parked.db");
 	Connection setup(*gated.db);

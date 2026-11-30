@@ -683,9 +683,9 @@ struct CommitSyncModeSetting {
 	using RETURN_TYPE = CommitSyncMode;
 	static constexpr const char *Name = "commit_sync_mode";
 	static constexpr const char *Description =
-	    "Which thread syncs the WAL for a COMMIT statement: CALLER (the thread that runs it), BACKGROUND (a background "
-	    "task, while the COMMIT's task is parked) or EXTERNAL (the embedder, through "
-	    "DuckTransactionManager::SyncCommits).";
+	    "Which thread syncs the WAL for a COMMIT statement: CALLER (the thread that runs it, which parks instead while "
+	    "another commit's sync runs), BACKGROUND (a background task, while the COMMIT's task is parked) or EXTERNAL "
+	    "(the embedder, through DuckTransactionManager::SyncCommits).";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
