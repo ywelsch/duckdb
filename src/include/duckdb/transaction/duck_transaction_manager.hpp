@@ -54,6 +54,9 @@ public:
 	//! Commit; a commit that needs a WAL sync parks until the sync task covers it
 	bool TryCommitTransaction(ClientContext &context, Transaction &transaction, const InterruptState &interrupt_state,
 	                          ErrorData &error) override;
+	//! Sync the WAL over every published commit that is not durable, and wake the parked ones. Lets an embedder
+	//! drive these syncs with background_commit_sync off. Returns false if there was nothing to sync
+	bool SyncCommits();
 	//! Rollback the given transaction
 	void RollbackTransaction(ClientContext &context, Transaction &transaction) override;
 

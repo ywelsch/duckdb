@@ -220,6 +220,13 @@
         "default_value": "true"
     },
     {
+        "name": "background_commit_sync",
+        "description": "Whether a background task syncs the WAL for COMMIT statements that wait for durability. When disabled, they wait until the embedder syncs them with DuckTransactionManager::SyncCommits.",
+        "type": "BOOLEAN",
+        "scope": "global",
+        "default_value": "true"
+    },
+    {
         "name": "buffer_manager_track_eviction_timestamps",
         "description": "Record timestamps of buffer manager unpin() events. Usable by custom eviction policies.",
         "type": "BOOLEAN",

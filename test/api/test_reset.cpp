@@ -79,6 +79,7 @@ OptionValueSet GetValueForOption(const string &name, const LogicalType &type) {
 	    {"show_behavior", {EnumUtil::ToString(ShowBehaviorType::TABLE)}},
 	    {"autoload_known_extensions", {false}},
 	    {"autoinstall_known_extensions", {false}},
+	    {"background_commit_sync", {false}},
 	    {"enable_block_allocator", {!DBConfigOptions().enable_block_allocator}},
 	    {"enable_profiling", {"json"}},
 	    {"explain_output", {{"all", "optimized_only", "physical_only"}}},

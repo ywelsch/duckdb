@@ -596,6 +596,20 @@ struct AutoloadKnownExtensionsSetting {
 	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
 };
 
+struct BackgroundCommitSyncSetting {
+	using RETURN_TYPE = bool;
+	static constexpr const char *Name = "background_commit_sync";
+	static constexpr const char *Description =
+	    "Whether a background task syncs the WAL for COMMIT statements that wait for durability. When disabled, they "
+	    "wait until the embedder syncs them with DuckTransactionManager::SyncCommits.";
+	static constexpr const char *InputType = "BOOLEAN";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "true";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+};
+
 struct BufferManagerTrackEvictionTimestampsSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "buffer_manager_track_eviction_timestamps";
