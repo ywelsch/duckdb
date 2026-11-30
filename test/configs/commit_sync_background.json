@@ -1,0 +1,7 @@
+{
+  "description": "Run on persistent databases with commit_sync_mode BACKGROUND, so COMMIT statements that need a WAL sync park while a background task syncs the WAL. Intended for targeted runs, e.g. test/unittest --test-config test/configs/commit_sync_background.json 'test/sql/storage/concurrent_wal/*'",
+  "initial_db": "{TEST_DIR}/{BASE_TEST_NAME}__test__config__commit_sync_background.db",
+  "on_init": "SET commit_sync_mode='background';",
+  "skip_compiled": "true",
+  "inherit_skip_tests": "test/configs/force_storage.json"
+}
