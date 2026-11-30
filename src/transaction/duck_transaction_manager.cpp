@@ -13,6 +13,7 @@
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/transaction/commit_state.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/transaction/transaction_data.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -62,6 +63,8 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 	current_transaction_id = TRANSACTION_ID_START;
 	lowest_visibility_bound = VisibilityBound::IncludingUncommitted();
 	active_checkpoint = 0;
+	sync_task_state = make_shared_ptr<SyncTaskState>();
+	sync_task_state->manager = this;
 	if (!db.GetCatalog().IsDuckCatalog()) {
 		// Specifically the StorageManager of the DuckCatalog is relied on, with `db.GetStorageManager`
 		throw InternalException("DuckTransactionManager should only be created together with a DuckCatalog");
@@ -70,7 +73,32 @@ DuckTransactionManager::DuckTransactionManager(AttachedDatabase &db) : Transacti
 
 DuckTransactionManager::~DuckTransactionManager() {
 	D_ASSERT(!HasUnsyncedCommits());
+	// a running sync task finishes first, and a queued one finds no manager
+	lock_guard<mutex> guard(sync_task_state->lock);
+	sync_task_state->manager = nullptr;
 }
+
+//! Syncs the WAL for parked commits on the async pool, as long as any published commit awaits durability
+class CommitSyncTask : public Task {
+public:
+	explicit CommitSyncTask(shared_ptr<DuckTransactionManager::SyncTaskState> state_p) : state(std::move(state_p)) {
+	}
+
+	TaskExecutionResult Execute(TaskExecutionMode mode) override {
+		lock_guard<mutex> guard(state->lock);
+		if (state->manager) {
+			state->manager->RunSyncTask();
+		}
+		return TaskExecutionResult::TASK_FINISHED;
+	}
+
+	string TaskType() const override {
+		return "CommitSyncTask";
+	}
+
+private:
+	shared_ptr<DuckTransactionManager::SyncTaskState> state;
+};
 
 DuckTransactionManager &DuckTransactionManager::Get(AttachedDatabase &db) {
 	auto &transaction_manager = TransactionManager::Get(db);
@@ -352,11 +380,16 @@ transaction_t DuckTransactionManager::GetCommitTimestamp() {
 
 bool DuckTransactionManager::HasUnsyncedCommits() {
 	for (auto &active_transaction : active_transactions) {
-		if (active_transaction->wal_sync_offset != 0) {
+		if (active_transaction->wal_sync_offset != 0 &&
+		    awaiting_commits.find(*active_transaction) == awaiting_commits.end()) {
 			return true;
 		}
 	}
 	return false;
+}
+
+bool DuckTransactionManager::NoSyncsRunning() {
+	return !HasUnsyncedCommits() && external_syncs == 0;
 }
 
 DuckTransactionManager::DurableSnapshot DuckTransactionManager::GetDurableSnapshot() {
@@ -382,7 +415,130 @@ DuckTransactionManager::DurableSnapshot DuckTransactionManager::GetDurableSnapsh
 
 void DuckTransactionManager::WaitForDurability() {
 	unique_lock<mutex> guard(transaction_lock);
-	durability_cv.wait(guard, [&]() { return !HasUnsyncedCommits(); });
+	do {
+		durability_cv.wait(guard, [&]() { return NoSyncsRunning(); });
+		// parked commits may not get another sync before the WAL is replaced: sync for them here
+	} while (SyncPublishedCommits(guard));
+}
+
+bool DuckTransactionManager::EnsureSyncTask() {
+	if (sync_task_scheduled) {
+		return true;
+	}
+	auto &scheduler = TaskScheduler::GetScheduler(db.GetDatabase());
+	if (scheduler.NumberOfAsyncThreads() == 0) {
+		return false;
+	}
+	try {
+		if (!sync_task_state->producer) {
+			sync_task_state->producer = scheduler.CreateProducer();
+		}
+		scheduler.ScheduleTask(*sync_task_state->producer, make_shared_ptr<CommitSyncTask>(sync_task_state),
+		                       TaskSchedulerType::ASYNC);
+	} catch (std::exception &) {
+		return false;
+	}
+	sync_task_scheduled = true;
+	return true;
+}
+
+void DuckTransactionManager::RunSyncTask() {
+	unique_lock<mutex> t_lock(transaction_lock);
+	try {
+		while (SyncPublishedCommits(t_lock)) {
+		}
+	} catch (...) {
+		// parked commits schedule a new task when they find themselves not done
+		vector<InterruptState> to_wake;
+		if (!t_lock.owns_lock()) {
+			t_lock.lock();
+		}
+		for (auto &entry : awaiting_commits) {
+			auto &callback = entry.second->sync_callback;
+			if (callback.CanCallback()) {
+				to_wake.push_back(std::move(callback));
+				callback = InterruptState();
+			}
+		}
+		sync_task_scheduled = false;
+		t_lock.unlock();
+		for (auto &callback : to_wake) {
+			callback.Callback();
+		}
+		return;
+	}
+	// cleared in the lock hold that found nothing to sync: a commit that parks later schedules another task
+	sync_task_scheduled = false;
+}
+
+bool DuckTransactionManager::SyncPublishedCommits(unique_lock<mutex> &t_lock) {
+	D_ASSERT(t_lock.owns_lock());
+	idx_t offset = 0;
+	for (auto &active_transaction : active_transactions) {
+		if (active_transaction->wal_sync_offset != 0 && active_transaction->commit_id >= durable_bound &&
+		    active_transaction->commit_id >= failed_bound) {
+			offset = MaxValue(offset, active_transaction->wal_sync_offset);
+		}
+	}
+	if (offset == 0) {
+		return false;
+	}
+	// counted in the lock hold that found the offset, so the drain waits for this sync before replacing the WAL
+	auto &wal = *db.GetStorageManager().GetWAL();
+	external_syncs++;
+	t_lock.unlock();
+	ErrorData sync_error;
+	try {
+		wal.SyncUpTo(offset);
+	} catch (std::exception &ex) {
+		sync_error = ErrorData(ex);
+	}
+	t_lock.lock();
+	external_syncs--;
+	auto to_wake = CompleteSync(wal, sync_error);
+	bool notify_others = NoSyncsRunning();
+	t_lock.unlock();
+	if (notify_others) {
+		durability_cv.notify_all();
+	}
+	if (sync_error.HasError()) {
+		db.Invalidate("syncing the WAL after a commit failed", sync_error.RawMessage());
+	}
+	for (auto &callback : to_wake) {
+		callback.Callback();
+	}
+	t_lock.lock();
+	return true;
+}
+
+vector<InterruptState> DuckTransactionManager::CompleteSync(WriteAheadLog &wal, const ErrorData &sync_error) {
+	auto previous_bound = durable_bound;
+	// a sync covers every marker flushed before it, also beyond the offset it was asked for
+	auto durable_offset = wal.GetDurableOffset();
+	for (auto &active_transaction : active_transactions) {
+		if (active_transaction->wal_sync_offset != 0 && active_transaction->wal_sync_offset <= durable_offset &&
+		    active_transaction->commit_id >= durable_bound) {
+			durable_bound = VisibilityBound::Through(active_transaction->commit_id);
+		}
+	}
+	if (sync_error.HasError()) {
+		// the WAL is not synced again: the commits published to it that are not durable never will be
+		failed_bound = VisibilityBound::Through(last_commit);
+		sync_failure = sync_error;
+	}
+	vector<InterruptState> to_wake;
+	if (durable_bound == previous_bound && !sync_error.HasError()) {
+		return to_wake;
+	}
+	// each woken commit checks for itself whether it is done
+	for (auto &entry : awaiting_commits) {
+		auto &callback = entry.second->sync_callback;
+		if (callback.CanCallback()) {
+			to_wake.push_back(std::move(callback));
+			callback = InterruptState();
+		}
+	}
+	return to_wake;
 }
 
 void DuckTransactionManager::CleanupTransactions() {
@@ -416,9 +572,17 @@ void DuckTransactionManager::CleanupTransactions() {
 	ReuseFreedBlocks(lowest_start);
 }
 
-ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction) {
-	PublishedCommit commit(transaction.Cast<DuckTransaction>());
-	auto error = PublishCommit(context, commit);
+ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Transaction &transaction_p) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	ErrorData error;
+	if (transaction.wal_sync_offset != 0) {
+		// a parked COMMIT whose client stopped waiting: sync for it here
+		unique_lock<mutex> t_lock(transaction_lock);
+		AwaitSync(context, transaction, t_lock, nullptr, error);
+		return error;
+	}
+	PublishedCommit commit(transaction);
+	error = PublishCommit(context, commit);
 	if (commit.wal) {
 		// make the commit durable before acknowledging it; one fsync can cover many commits
 		D_ASSERT(!error.HasError());
@@ -426,6 +590,78 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	}
 	FinishCommit(context, commit, error);
 	return error;
+}
+
+bool DuckTransactionManager::TryCommitTransaction(ClientContext &context, Transaction &transaction_p,
+                                                  const InterruptState &interrupt_state, ErrorData &error) {
+	auto &transaction = transaction_p.Cast<DuckTransaction>();
+	if (transaction.wal_sync_offset != 0) {
+		// published and parked: called back, or called again
+		unique_lock<mutex> t_lock(transaction_lock);
+		return AwaitSync(context, transaction, t_lock, interrupt_state, error);
+	}
+	auto commit = make_uniq<PublishedCommit>(transaction);
+	error = PublishCommit(context, *commit);
+	if (!commit->wal || commit->checkpoint_decision.can_checkpoint) {
+		// nothing to wait for, or it checkpoints on this thread anyway
+		if (commit->wal) {
+			D_ASSERT(!error.HasError());
+			error = SyncCommit(*commit);
+		}
+		FinishCommit(context, *commit, error);
+		return true;
+	}
+	// a parked commit holds no locks: the commit lock is thread-affine
+	D_ASSERT(!error.HasError() && !commit->commit_lock.owns_lock() && !commit->checkpoint_lock);
+	unique_lock<mutex> t_lock(transaction_lock);
+	awaiting_commits[transaction] = std::move(commit);
+	return AwaitSync(context, transaction, t_lock, interrupt_state, error);
+}
+
+bool DuckTransactionManager::AwaitSync(ClientContext &context, DuckTransaction &transaction, unique_lock<mutex> &t_lock,
+                                       optional_ptr<const InterruptState> interrupt_state, ErrorData &error) {
+	D_ASSERT(t_lock.owns_lock() && awaiting_commits.find(transaction) != awaiting_commits.end());
+	// nobody may call back the task that is running this
+	awaiting_commits[transaction]->sync_callback = InterruptState();
+	auto commit = TakeSyncedCommit(transaction, error);
+	if (!commit && interrupt_state && !EnsureSyncTask()) {
+		// no task can sync for it: sync on this thread
+		interrupt_state = nullptr;
+	}
+	while (!commit && !interrupt_state) {
+		SyncPublishedCommits(t_lock);
+		commit = TakeSyncedCommit(transaction, error);
+	}
+	if (!commit) {
+		awaiting_commits[transaction]->sync_callback = *interrupt_state;
+	}
+	// a parked commit no longer counts as syncing, which the drain may wait for
+	bool notify_others = NoSyncsRunning();
+	t_lock.unlock();
+	if (notify_others) {
+		durability_cv.notify_all();
+	}
+	if (!commit) {
+		return false;
+	}
+	FinishCommit(context, *commit, error);
+	return true;
+}
+
+unique_ptr<DuckTransactionManager::PublishedCommit>
+DuckTransactionManager::TakeSyncedCommit(DuckTransaction &transaction, ErrorData &error) {
+	if (transaction.commit_id >= durable_bound && transaction.commit_id >= failed_bound) {
+		return nullptr;
+	}
+	auto entry = awaiting_commits.find(transaction);
+	D_ASSERT(entry != awaiting_commits.end());
+	auto commit = std::move(entry->second);
+	awaiting_commits.erase(entry);
+	if (transaction.commit_id >= durable_bound) {
+		error = sync_failure;
+	}
+	QueueCleanup(RemoveTransaction(transaction, commit->store_transaction, CreateCleanupInfo()));
+	return commit;
 }
 
 ErrorData DuckTransactionManager::PublishCommit(ClientContext &context, PublishedCommit &commit) {
@@ -597,10 +833,8 @@ ErrorData DuckTransactionManager::PublishCommit(ClientContext &context, Publishe
 
 ErrorData DuckTransactionManager::SyncCommit(PublishedCommit &commit) {
 	ErrorData error;
-	bool synced = false;
 	try {
 		commit.wal->SyncUpTo(commit.transaction.wal_sync_offset);
-		synced = true;
 	} catch (std::exception &ex) {
 		// published and no longer revertable, but not durable: invalidate. The WAL keeps the
 		// bytes; whether a restart replays them is in doubt
@@ -612,21 +846,15 @@ ErrorData DuckTransactionManager::SyncCommit(PublishedCommit &commit) {
 	}
 	// durable, or durability has failed: now leave the list of active transactions
 	unique_lock<mutex> t_lock(transaction_lock);
-	if (synced) {
-		// advance the durable bound over every commit the sync covered
-		for (auto &active_transaction : active_transactions) {
-			if (active_transaction->wal_sync_offset != 0 &&
-			    active_transaction->wal_sync_offset <= commit.transaction.wal_sync_offset &&
-			    active_transaction->commit_id >= durable_bound) {
-				durable_bound = VisibilityBound::Through(active_transaction->commit_id);
-			}
-		}
-	}
+	auto to_wake = CompleteSync(*commit.wal, error);
 	QueueCleanup(RemoveTransaction(commit.transaction, commit.store_transaction, CreateCleanupInfo()));
-	bool notify_others = !HasUnsyncedCommits();
+	bool notify_others = NoSyncsRunning();
 	t_lock.unlock();
 	if (notify_others) {
 		durability_cv.notify_all();
+	}
+	for (auto &callback : to_wake) {
+		callback.Callback();
 	}
 	return error;
 }
