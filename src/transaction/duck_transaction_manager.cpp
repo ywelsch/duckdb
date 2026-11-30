@@ -422,8 +422,14 @@ void DuckTransactionManager::WaitForDurability() {
 	} while (SyncPublishedCommits(guard));
 }
 
+bool DuckTransactionManager::SyncCommits() {
+	unique_lock<mutex> guard(transaction_lock);
+	return SyncPublishedCommits(guard);
+}
+
 bool DuckTransactionManager::EnsureSyncTask() {
-	if (sync_task_scheduled) {
+	if (sync_task_scheduled || Settings::Get<CommitSyncModeSetting>(db.GetDatabase()) == CommitSyncMode::EXTERNAL) {
+		// with EXTERNAL, the embedder syncs through SyncCommits
 		return true;
 	}
 	auto &scheduler = TaskScheduler::GetScheduler(db.GetDatabase());

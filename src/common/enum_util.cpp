@@ -1494,19 +1494,20 @@ ColumnSegmentType EnumUtil::FromString<ColumnSegmentType>(const char *value) {
 const StringUtil::EnumStringLiteral *GetCommitSyncModeValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(CommitSyncMode::CALLER), "CALLER" },
-		{ static_cast<uint32_t>(CommitSyncMode::BACKGROUND), "BACKGROUND" }
+		{ static_cast<uint32_t>(CommitSyncMode::BACKGROUND), "BACKGROUND" },
+		{ static_cast<uint32_t>(CommitSyncMode::EXTERNAL), "EXTERNAL" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<CommitSyncMode>(CommitSyncMode value) {
-	return StringUtil::EnumToString(GetCommitSyncModeValues(), 2, "CommitSyncMode", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetCommitSyncModeValues(), 3, "CommitSyncMode", static_cast<uint32_t>(value));
 }
 
 template<>
 CommitSyncMode EnumUtil::FromString<CommitSyncMode>(const char *value) {
-	return static_cast<CommitSyncMode>(StringUtil::StringToEnum(GetCommitSyncModeValues(), 2, "CommitSyncMode", value));
+	return static_cast<CommitSyncMode>(StringUtil::StringToEnum(GetCommitSyncModeValues(), 3, "CommitSyncMode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCompressedMaterializationDirectionValues() {

@@ -17,7 +17,9 @@ enum class CommitSyncMode : uint8_t {
 	//! The thread that runs the COMMIT
 	CALLER = 0,
 	//! A background task on the async pool, while the COMMIT's task is parked
-	BACKGROUND = 1
+	BACKGROUND = 1,
+	//! The embedder, through DuckTransactionManager::SyncCommits, while the COMMIT's task is parked
+	EXTERNAL = 2
 };
 
 } // namespace duckdb
