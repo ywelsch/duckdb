@@ -274,6 +274,13 @@
         ]
     },
     {
+        "name": "commit_sync_mode",
+        "description": "Which thread syncs the WAL for a COMMIT statement: CALLER (the thread that runs it) or BACKGROUND (a background task, while the COMMIT's task is parked).",
+        "type": "ENUM<CommitSyncMode>",
+        "scope": "global",
+        "default_value": "CALLER"
+    },
+    {
         "name": "current_dialect",
         "description": "The SQL dialect used by the parser.",
         "type": "VARCHAR",

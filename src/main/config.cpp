@@ -111,6 +111,7 @@ static const ConfigurationOption internal_options[] = {
     DUCKDB_SETTING_CALLBACK(CheckpointOnDetachSetting),
     DUCKDB_SETTING(CheckpointOnShutdownSetting),
     DUCKDB_SETTING_CALLBACK(CheckpointThresholdSetting),
+    DUCKDB_SETTING_CALLBACK(CommitSyncModeSetting),
     DUCKDB_LOCAL(CurrentDialectSetting),
     DUCKDB_SETTING_CALLBACK(CurrentTransactionInvalidationPolicySetting),
     DUCKDB_SETTING(CustomExtensionRepositorySetting),

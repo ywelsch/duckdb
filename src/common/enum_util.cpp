@@ -25,6 +25,7 @@
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/checkpoint_abort.hpp"
 #include "duckdb/common/enums/checkpoint_on_detach.hpp"
+#include "duckdb/common/enums/commit_sync_mode.hpp"
 #include "duckdb/common/enums/compression_type.hpp"
 #include "duckdb/common/enums/connection_type.hpp"
 #include "duckdb/common/enums/constraint_check_mode.hpp"
@@ -1488,6 +1489,24 @@ const char* EnumUtil::ToChars<ColumnSegmentType>(ColumnSegmentType value) {
 template<>
 ColumnSegmentType EnumUtil::FromString<ColumnSegmentType>(const char *value) {
 	return static_cast<ColumnSegmentType>(StringUtil::StringToEnum(GetColumnSegmentTypeValues(), 2, "ColumnSegmentType", value));
+}
+
+const StringUtil::EnumStringLiteral *GetCommitSyncModeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(CommitSyncMode::CALLER), "CALLER" },
+		{ static_cast<uint32_t>(CommitSyncMode::BACKGROUND), "BACKGROUND" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<CommitSyncMode>(CommitSyncMode value) {
+	return StringUtil::EnumToString(GetCommitSyncModeValues(), 2, "CommitSyncMode", static_cast<uint32_t>(value));
+}
+
+template<>
+CommitSyncMode EnumUtil::FromString<CommitSyncMode>(const char *value) {
+	return static_cast<CommitSyncMode>(StringUtil::StringToEnum(GetCommitSyncModeValues(), 2, "CommitSyncMode", value));
 }
 
 const StringUtil::EnumStringLiteral *GetCompressedMaterializationDirectionValues() {

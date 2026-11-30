@@ -65,6 +65,16 @@ void CheckpointOnDetachSetting::OnSet(SettingCallbackInfo &info, Value &paramete
 }
 
 //===----------------------------------------------------------------------===//
+// Commit Sync Mode
+//===----------------------------------------------------------------------===//
+void CommitSyncModeSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("commit_sync_mode setting cannot be NULL");
+	}
+	EnumUtil::FromString<CommitSyncMode>(StringValue::Get(parameter));
+}
+
+//===----------------------------------------------------------------------===//
 // Debug Checkpoint Abort
 //===----------------------------------------------------------------------===//
 void DebugCheckpointAbortSetting::OnSet(SettingCallbackInfo &info, Value &parameter) {

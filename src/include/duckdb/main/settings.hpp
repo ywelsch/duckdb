@@ -679,6 +679,21 @@ struct CheckpointThresholdSetting {
 	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
+struct CommitSyncModeSetting {
+	using RETURN_TYPE = CommitSyncMode;
+	static constexpr const char *Name = "commit_sync_mode";
+	static constexpr const char *Description =
+	    "Which thread syncs the WAL for a COMMIT statement: CALLER (the thread that runs it) or BACKGROUND (a "
+	    "background task, while the COMMIT's task is parked).";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "CALLER";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::GLOBAL_ONLY;
+	static constexpr idx_t SettingIndex = NEXT_SETTING_INDEX();
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct CurrentDialectSetting {
 	using RETURN_TYPE = string;
 	static constexpr const char *Name = "current_dialect";

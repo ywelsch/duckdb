@@ -154,6 +154,8 @@ enum class ColumnIndexType : uint8_t;
 
 enum class ColumnSegmentType : uint8_t;
 
+enum class CommitSyncMode : uint8_t;
+
 enum class CompressedMaterializationDirection : uint8_t;
 
 enum class CompressedMaterializationType : uint8_t;
@@ -913,6 +915,9 @@ const char* EnumUtil::ToChars<ColumnIndexType>(ColumnIndexType value);
 
 template<>
 const char* EnumUtil::ToChars<ColumnSegmentType>(ColumnSegmentType value);
+
+template<>
+const char* EnumUtil::ToChars<CommitSyncMode>(CommitSyncMode value);
 
 template<>
 const char* EnumUtil::ToChars<CompressedMaterializationDirection>(CompressedMaterializationDirection value);
@@ -1961,6 +1966,9 @@ ColumnIndexType EnumUtil::FromString<ColumnIndexType>(const char *value);
 
 template<>
 ColumnSegmentType EnumUtil::FromString<ColumnSegmentType>(const char *value);
+
+template<>
+CommitSyncMode EnumUtil::FromString<CommitSyncMode>(const char *value);
 
 template<>
 CompressedMaterializationDirection EnumUtil::FromString<CompressedMaterializationDirection>(const char *value);
