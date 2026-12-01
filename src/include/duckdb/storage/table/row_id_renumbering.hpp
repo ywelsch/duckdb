@@ -88,8 +88,7 @@ struct RowIdRenumbering {
 //! Translates between the row ids a transaction has seen of a table and the row ids of the row groups it reads now
 class RowIdTranslation {
 public:
-	//! The checkpoints between the two, oldest first. The translated row ids of a scan increase if the table never
-	//! hands out a row id twice.
+	//! The checkpoints between the two, oldest first - increasing if the table never hands out a row id twice
 	RowIdTranslation(vector<shared_ptr<const RowIdRenumbering>> steps, bool increasing);
 
 	//! From the row groups that are read to the row ids the transaction has seen

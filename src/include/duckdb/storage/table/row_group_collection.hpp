@@ -327,8 +327,7 @@ private:
 	idx_t row_id_version = 0;
 	//! The number of transactions that keep the row ids they have seen, per row id version (same lock)
 	map<idx_t, idx_t> row_id_pins;
-	//! Where the checkpoint that ended a row id version moved the rows, kept while that version or an older one is
-	//! pinned (same lock)
+	//! Per row id version: where the checkpoint that ended it put the rows, kept while a pin needs it (same lock)
 	unordered_map<idx_t, shared_ptr<const RowIdRenumbering>> renumberings;
 	//! Table statistics
 	TableStatistics stats;
