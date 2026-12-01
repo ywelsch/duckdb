@@ -36,6 +36,7 @@
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/statement_row_groups.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
@@ -285,7 +286,8 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
                                const vector<StorageIndex> &column_ids, optional_ptr<TableFilterSet> table_filters) {
 	auto &local_storage = LocalStorage::Get(transaction);
 	state.Initialize(column_ids, context, table_filters);
-	row_groups->InitializeScan(context, state.table_state, column_ids, table_filters);
+	auto reader_row_groups = StatementRowGroups::Read(context, row_groups);
+	row_groups->InitializeScan(context, state.table_state, column_ids, table_filters, reader_row_groups);
 	local_storage.InitializeScan(context, *this, state.local_state, table_filters);
 }
 
@@ -301,7 +303,8 @@ idx_t DataTable::GetRowGroupSize() const {
 
 vector<PartitionStatistics> DataTable::GetPartitionStats(ClientContext &context) {
 	auto &transaction = DuckTransaction::Get(context, db);
-	auto result = row_groups->GetPartitionStats(transaction);
+	auto reader_row_groups = StatementRowGroups::Peek(context, row_groups);
+	auto result = row_groups->GetPartitionStats(transaction, reader_row_groups);
 	auto &local_storage = LocalStorage::Get(context, db);
 	auto local_partitions = local_storage.GetPartitionStats(*this, transaction);
 	result.insert(result.end(), local_partitions.begin(), local_partitions.end());
@@ -324,10 +327,15 @@ idx_t DataTable::MaxThreads(ClientContext &context) const {
 	return total_rows / parallel_scan_tuple_count + 1;
 }
 
+bool DataTable::ReadsLiveRowGroups(ClientContext &context) {
+	return !StatementRowGroups::Read(context, row_groups).stale;
+}
+
 void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
                                        const vector<ColumnIndex> &column_indexes) {
 	auto &local_storage = LocalStorage::Get(context, db);
-	row_groups->InitializeParallelScan(state.scan_state);
+	auto reader_row_groups = StatementRowGroups::Read(context, row_groups);
+	row_groups->InitializeParallelScan(state.scan_state, reader_row_groups);
 
 	local_storage.InitializeParallelScan(*this, state.local_state);
 }

@@ -105,6 +105,8 @@ public:
 
 	//! Returns the maximum amount of threads that should be assigned to scan this data table
 	idx_t MaxThreads(ClientContext &context) const;
+	//! Whether the running statement reads the live row groups of the table: their row ids are those in the indexes
+	bool ReadsLiveRowGroups(ClientContext &context);
 	void InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
 	                            const vector<ColumnIndex> &column_indexes);
 	optional_idx NextParallelScan(ClientContext &context, ParallelTableScanState &state, TableScanState &scan_state,
