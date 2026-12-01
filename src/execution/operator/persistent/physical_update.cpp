@@ -124,6 +124,11 @@ public:
 			default_executor = make_uniq<ExpressionExecutor>(context, bound_defaults);
 		}
 
+		row_id_translation = table.GetRowIdTranslation(context);
+		if (row_id_translation) {
+			live_row_ids.Initialize(allocator, {LogicalType::ROW_TYPE});
+		}
+
 		// The mock and delete chunks only reference other vectors.
 		mock_chunk.InitializeEmpty(table_types);
 		if (index_update) {
@@ -157,6 +162,9 @@ public:
 	DataChunk update_chunk;
 	DataChunk mock_chunk;
 	DataChunk delete_chunk;
+	//! Set if the transaction has seen other row ids of the table than those of the row groups
+	shared_ptr<const RowIdTranslation> row_id_translation;
+	DataChunk live_row_ids;
 	//! Sorted unique-index key columns fetched into fetch_chunk for the delete indexes
 	vector<StorageIndex> fetch_column_ids;
 	DataChunk fetch_chunk;
@@ -236,10 +244,12 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	auto &scanned_row_ids = chunk.data[chunk.ColumnCount() - 1];
-	// the scan gave the row ids the transaction has seen, the storage is addressed by the live ones
-	Vector live_row_ids(LogicalType::ROW_TYPE);
-	const bool translated = table.LiveRowIds(context.client, scanned_row_ids, chunk.size(), live_row_ids);
-	auto &row_ids = translated ? live_row_ids : scanned_row_ids;
+	if (l_state.row_id_translation) {
+		// the scan gave the row ids the transaction has seen, the storage is addressed by those of the row groups
+		l_state.live_row_ids.Reset();
+		l_state.row_id_translation->FromPinned(scanned_row_ids, chunk.size(), l_state.live_row_ids.data[0]);
+	}
+	auto &row_ids = l_state.row_id_translation ? l_state.live_row_ids.data[0] : scanned_row_ids;
 	DataChunk &mock_chunk = l_state.mock_chunk;
 
 	// Regular in-place update.

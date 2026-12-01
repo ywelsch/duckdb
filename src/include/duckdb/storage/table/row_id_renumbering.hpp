@@ -96,17 +96,17 @@ public:
 
 	//! From the row groups that are read to the row ids the transaction has seen
 	row_t ToPinned(row_t row_id) const;
-	//! Translates the first count row ids of a flat vector in place
+	//! The same in place, for the first count row ids of a flat vector
 	void ToPinned(Vector &row_ids, idx_t count) const;
-	//! Fills a flat vector with the translated row ids first_row_id, first_row_id + 1, ...
-	void ToPinned(idx_t first_row_id, idx_t count, Vector &row_ids) const;
+	//! The same for the consecutive row ids first_row_id, first_row_id + 1, ...
 	void ToPinned(idx_t first_row_id, idx_t count, row_t *row_ids) const;
-	//! Throws if the translated row ids of consecutive rows of a scan are not increasing although they have to be
-	void VerifyIncreasing(Vector &row_ids, idx_t count) const;
 	//! From the row ids the transaction has seen to those of the row groups that are read
 	row_t FromPinned(row_t row_id) const;
-	//! The range [first, end) of the row ids the transaction has seen of the rows from first_row_id to last_row_id -
-	//! false if that is not known to be one range
+	//! The same for count row ids, into a flat vector - row ids of rows the transaction inserted stay as they are
+	void FromPinned(Vector &row_ids, idx_t count, Vector &result) const;
+	//! Whether translated row ids of consecutive rows are in the order of the rows, where they have to be
+	bool IsIncreasing(const row_t *row_ids, idx_t count) const;
+	//! Sets [first, end) to cover the translated row ids of the rows first_row_id to last_row_id - false if unknown
 	bool TryGetPinnedRange(idx_t first_row_id, idx_t last_row_id, idx_t &first, idx_t &end) const;
 
 private:

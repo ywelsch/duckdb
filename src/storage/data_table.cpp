@@ -340,24 +340,6 @@ shared_ptr<const RowIdTranslation> DataTable::GetRowIdTranslation(ClientContext 
 	return StatementRowGroups::Read(context, DuckTransaction::Get(context, db), row_groups).row_id_translation;
 }
 
-bool DataTable::LiveRowIds(ClientContext &context, Vector &row_ids, idx_t count, Vector &result) {
-	if (!DuckTransaction::Get(context, db).GetRowIdPin(*row_groups).IsValid()) {
-		return false;
-	}
-	auto translation = GetRowIdTranslation(context);
-	if (!translation) {
-		return false;
-	}
-	auto ids = row_ids.Values<row_t>();
-	auto live_ids = FlatVector::Writer<row_t>(result, count);
-	for (idx_t i = 0; i < count; i++) {
-		auto row_id = ids[i].GetValue();
-		// the rows the transaction inserted itself are not in the row groups
-		live_ids.WriteValue(row_id >= MAX_ROW_ID ? row_id : translation->FromPinned(row_id));
-	}
-	return true;
-}
-
 void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
                                        const vector<ColumnIndex> &column_indexes, bool translate_row_ids) {
 	auto &local_storage = LocalStorage::Get(context, db);

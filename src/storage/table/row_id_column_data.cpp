@@ -117,8 +117,9 @@ idx_t RowIdColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t c
 	ScanCommittedRange(row_start, state.offset_in_column, count, result);
 	if (auto translation = GetTranslation(state)) {
 		result.Flatten();
-		translation->ToPinned(row_start + state.offset_in_column, count, result);
-		translation->VerifyIncreasing(result, count);
+		auto row_ids = FlatVector::GetDataMutable<row_t>(result);
+		translation->ToPinned(row_start + state.offset_in_column, count, row_ids);
+		D_ASSERT(translation->IsIncreasing(row_ids, count));
 	}
 	state.offset_in_column += count;
 	return count;

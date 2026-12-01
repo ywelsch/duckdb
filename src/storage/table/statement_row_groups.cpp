@@ -48,28 +48,28 @@ void StatementRowGroups::NamesRowIds(ClientContext &context) {
 ReaderRowGroups StatementRowGroups::ReadInternal(optional_ptr<DuckTransaction> transaction,
                                                  const shared_ptr<RowGroupCollection> &collection, bool keep) {
 	lock_guard<mutex> guard(lock);
-	ReaderRowGroups result;
 	auto entry = read_tables.find(*collection);
 	if (entry == read_tables.end()) {
 		const bool pin = keep && names_row_ids && transaction;
 		// the pin is taken together with the first read, so that it is for the row ids the statement sees
-		result = pin ? transaction->PinRowIds(collection) : collection->GetLiveRowGroups();
+		auto result = pin ? transaction->PinRowIds(collection) : collection->GetLiveRowGroups();
+		if (transaction) {
+			SetRowIdTranslation(*transaction, *collection, result);
+		}
 		if (keep) {
 			read_tables.emplace(*collection, ReadTable {collection, result});
 		}
-	} else {
-		auto &first_read = entry->second.first_read;
-		result = collection->GetLiveRowGroups();
-		if (first_read.row_id_version != result.row_id_version) {
-			// a checkpoint gave the rows new row ids since the first read: the statement keeps reading them where
-			// they were
-			result = first_read;
-			result.stale = true;
-		}
+		return result;
 	}
-	if (transaction) {
-		SetRowIdTranslation(*transaction, *collection, result);
+	auto &first_read = entry->second.first_read;
+	auto result = collection->GetLiveRowGroups();
+	if (first_read.row_id_version != result.row_id_version) {
+		// a checkpoint gave the rows new row ids since: the statement keeps reading them where they were
+		result = first_read;
+		result.stale = true;
 	}
+	// a pin taken since the first read is for these row ids or later ones: the translation is that of the first read
+	result.row_id_translation = first_read.row_id_translation;
 	return result;
 }
 

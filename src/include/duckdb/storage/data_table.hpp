@@ -109,8 +109,6 @@ public:
 	bool ReadsLiveRowGroups(ClientContext &context);
 	//! Set if the transaction has seen row ids of the table that differ from those of the row groups it reads
 	shared_ptr<const RowIdTranslation> GetRowIdTranslation(ClientContext &context);
-	//! Translates row ids the transaction has seen to those of the row groups - false if they are the same
-	bool LiveRowIds(ClientContext &context, Vector &row_ids, idx_t count, Vector &result);
 	//! With translate_row_ids the scan emits the row ids the transaction has seen, otherwise those of the row groups
 	void InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
 	                            const vector<ColumnIndex> &column_indexes, bool translate_row_ids = false);

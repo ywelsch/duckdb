@@ -3,6 +3,7 @@
 #include "duckdb/common/bit_utils.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
 
 #include <algorithm>
 #include <bitset>
@@ -324,11 +325,6 @@ void RowIdTranslation::ToPinned(Vector &row_ids, idx_t count) const {
 	}
 }
 
-void RowIdTranslation::ToPinned(idx_t first_row_id, idx_t count, Vector &row_ids) const {
-	D_ASSERT(row_ids.GetVectorType() == VectorType::FLAT_VECTOR);
-	ToPinned(first_row_id, count, FlatVector::GetDataMutable<row_t>(row_ids));
-}
-
 void RowIdTranslation::ToPinned(idx_t first_row_id, idx_t count, row_t *data) const {
 	// the newest checkpoint sees consecutive row ids, the ones before it whatever that one yields
 	steps.back()->ToOld(first_row_id, count, data);
@@ -339,17 +335,16 @@ void RowIdTranslation::ToPinned(idx_t first_row_id, idx_t count, row_t *data) co
 	}
 }
 
-void RowIdTranslation::VerifyIncreasing(Vector &row_ids, idx_t count) const {
+bool RowIdTranslation::IsIncreasing(const row_t *row_ids, idx_t count) const {
 	if (!increasing) {
-		return;
+		return true;
 	}
-	auto data = FlatVector::GetData<row_t>(row_ids);
 	for (idx_t i = 1; i < count; i++) {
-		if (data[i] <= data[i - 1]) {
-			throw InternalException("Translated row ids %d and %d of a scan are not in the order of the rows",
-			                        data[i - 1], data[i]);
+		if (row_ids[i] <= row_ids[i - 1]) {
+			return false;
 		}
 	}
+	return true;
 }
 
 bool RowIdTranslation::TryGetPinnedRange(idx_t first_row_id, idx_t last_row_id, idx_t &first, idx_t &end) const {
@@ -376,6 +371,16 @@ row_t RowIdTranslation::FromPinned(row_t row_id) const {
 		row_id = next;
 	}
 	return row_id;
+}
+
+void RowIdTranslation::FromPinned(Vector &row_ids, idx_t count, Vector &result) const {
+	auto ids = row_ids.Values<row_t>();
+	auto live_ids = FlatVector::Writer<row_t>(result, count);
+	for (idx_t i = 0; i < count; i++) {
+		auto row_id = ids[i].GetValue();
+		// the rows the transaction inserted itself are not in the row groups
+		live_ids.WriteValue(row_id >= MAX_ROW_ID ? row_id : FromPinned(row_id));
+	}
 }
 
 } // namespace duckdb

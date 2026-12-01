@@ -5,6 +5,7 @@
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
@@ -70,6 +71,10 @@ public:
 
 		auto &storage = table.GetStorage();
 		delete_state = storage.InitializeDelete(table, context, bound_constraints);
+		row_id_translation = storage.GetRowIdTranslation(context);
+		if (row_id_translation) {
+			live_row_ids.Initialize(Allocator::Get(context), {LogicalType::ROW_TYPE});
+		}
 
 		if (return_chunk) {
 			// Collect RETURNING rows per-thread, merge into global in Combine()
@@ -90,6 +95,9 @@ public:
 	//! Reusable selections for the global row_id pass (avoids allocation in Sink hot path)
 	SelectionVector global_sel;
 	SelectionVector final_sel;
+	//! Set if the transaction has seen other row ids of the table than those of the row groups
+	shared_ptr<const RowIdTranslation> row_id_translation;
+	DataChunk live_row_ids;
 };
 
 SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input) const {
@@ -98,10 +106,12 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 
 	auto &scanned_row_ids = chunk.data[row_id_index];
 	scanned_row_ids.Flatten();
-	// the scan gave the row ids the transaction has seen, the storage is addressed by the live ones
-	Vector live_row_ids(LogicalType::ROW_TYPE);
-	const bool translated = table.LiveRowIds(context.client, scanned_row_ids, chunk.size(), live_row_ids);
-	auto &row_ids = translated ? live_row_ids : scanned_row_ids;
+	if (l_state.row_id_translation) {
+		// the scan gave the row ids the transaction has seen, the storage is addressed by those of the row groups
+		l_state.live_row_ids.Reset();
+		l_state.row_id_translation->FromPinned(scanned_row_ids, chunk.size(), l_state.live_row_ids.data[0]);
+	}
+	auto &row_ids = l_state.row_id_translation ? l_state.live_row_ids.data[0] : scanned_row_ids;
 
 	// Fast path: no RETURNING and no unique indexes
 	if (!return_chunk && !g_state.has_unique_indexes) {
@@ -213,7 +223,15 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	// Add virtual columns (e.g., rowid) after table columns
 	for (idx_t i = table.ColumnCount(); i < l_state.delete_chunk.ColumnCount(); i++) {
-		l_state.delete_chunk.data[i].Reference(fetch_by_row_id ? delete_row_ids : scanned_row_ids);
+		auto &virtual_column = l_state.delete_chunk.data[i];
+		virtual_column.Reference(fetch_by_row_id ? delete_row_ids : scanned_row_ids);
+		if (fetch_by_row_id && l_state.row_id_translation) {
+			// the fetched row ids are those of the row groups: return the ones the transaction has seen
+			Vector seen_row_ids(LogicalType::ROW_TYPE);
+			VectorOperations::Copy(delete_row_ids, seen_row_ids, delete_count, 0, 0);
+			l_state.row_id_translation->ToPinned(seen_row_ids, delete_count);
+			virtual_column.Reference(seen_row_ids);
+		}
 	}
 
 	// Slice down to the claimed rows (RETURNING only); fetched rows are already limited to them

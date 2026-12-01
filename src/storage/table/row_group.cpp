@@ -721,9 +721,17 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 	// filters on rowid see the row ids the transaction has seen: [row_id_start, row_id_end) if that is one range
 	idx_t row_id_start = row_start;
 	idx_t row_id_end = row_start + count;
-	const bool row_id_range_known =
-	    !row_id_translation || (count > 0 && row_id_translation->TryGetPinnedRange(row_start, row_start + count - 1,
-	                                                                               row_id_start, row_id_end));
+	bool row_id_range_checked = false;
+	bool row_id_range_known = false;
+	auto RowIdRangeKnown = [&]() {
+		if (!row_id_range_checked) {
+			row_id_range_checked = true;
+			row_id_range_known = !row_id_translation ||
+			                     (count > 0 && row_id_translation->TryGetPinnedRange(row_start, row_start + count - 1,
+			                                                                         row_id_start, row_id_end));
+		}
+		return row_id_range_known;
+	};
 	const auto table_filters = filters.GetTableFilters();
 	const auto column_ids = filters.GetColumnIds();
 	if (table_filters && column_ids) {
@@ -737,7 +745,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 					throw InternalException("Multi-column filter column index out of range");
 				}
 				const auto &storage_index = (*column_ids)[column_index.GetIndex()];
-				if (storage_index.IsRowIdColumn() && row_id_range_known) {
+				if (storage_index.IsRowIdColumn() && RowIdRangeKnown()) {
 					input_stats.push_back(CreateRowIdStats(row_id_start, row_id_end));
 					continue;
 				}
@@ -773,7 +781,7 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 		const auto &base_column_index = entry.table_column_index;
 
 		FilterPropagateResult prune_result;
-		if (base_column_index.IsRowIdColumn() && !row_id_range_known) {
+		if (base_column_index.IsRowIdColumn() && !RowIdRangeKnown()) {
 			// the rowid column evaluates the filter row by row
 			prune_result = FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		} else if (base_column_index.IsRowIdColumn()) {
