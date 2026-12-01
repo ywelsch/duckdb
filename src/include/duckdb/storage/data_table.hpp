@@ -111,8 +111,9 @@ public:
 	shared_ptr<const RowIdTranslation> GetRowIdTranslation(ClientContext &context);
 	//! Translates row ids the transaction has seen to those of the row groups - false if they are the same
 	bool LiveRowIds(ClientContext &context, Vector &row_ids, idx_t count, Vector &result);
+	//! With translate_row_ids the scan emits the row ids the transaction has seen, otherwise those of the row groups
 	void InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
-	                            const vector<ColumnIndex> &column_indexes);
+	                            const vector<ColumnIndex> &column_indexes, bool translate_row_ids = false);
 	optional_idx NextParallelScan(ClientContext &context, ParallelTableScanState &state, TableScanState &scan_state,
 	                              bool initialize_columns = true);
 	//! Claims a range without column initialization and retains it for another worker

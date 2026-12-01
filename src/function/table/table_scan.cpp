@@ -881,7 +881,8 @@ unique_ptr<GlobalTableFunctionState> DuckTableScanInitGlobal(ClientContext &cont
 	}
 	g_state->state.scan_state.claim_mode = claim_mode;
 	g_state->state.local_state.claim_mode = claim_mode;
-	storage.InitializeParallelScan(context, g_state->state, input.column_indexes);
+	// an index is built from the row ids of the row groups, a statement sees those its transaction has seen
+	storage.InitializeParallelScan(context, g_state->state, input.column_indexes, !bind_data.is_create_index);
 	g_state->InitializeScanInfo(input);
 	if (!input.CanRemoveFilterColumns()) {
 		return std::move(g_state);

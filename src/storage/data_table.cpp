@@ -290,6 +290,8 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
 	auto &local_storage = LocalStorage::Get(transaction);
 	state.Initialize(column_ids, context, table_filters);
 	auto reader_row_groups = StatementRowGroups::Read(context, transaction, row_groups);
+	// the row ids of this scan are those of the row groups
+	reader_row_groups.row_id_translation = nullptr;
 	row_groups->InitializeScan(context, state.table_state, column_ids, table_filters, reader_row_groups);
 	local_storage.InitializeScan(context, *this, state.local_state, table_filters);
 }
@@ -357,9 +359,12 @@ bool DataTable::LiveRowIds(ClientContext &context, Vector &row_ids, idx_t count,
 }
 
 void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
-                                       const vector<ColumnIndex> &column_indexes) {
+                                       const vector<ColumnIndex> &column_indexes, bool translate_row_ids) {
 	auto &local_storage = LocalStorage::Get(context, db);
 	auto reader_row_groups = StatementRowGroups::Read(context, DuckTransaction::Get(context, db), row_groups);
+	if (!translate_row_ids) {
+		reader_row_groups.row_id_translation = nullptr;
+	}
 	row_groups->InitializeParallelScan(state.scan_state, reader_row_groups);
 
 	local_storage.InitializeParallelScan(*this, state.local_state);
