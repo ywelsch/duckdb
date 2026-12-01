@@ -1198,6 +1198,10 @@ unique_ptr<GlobalTableFunctionState> TableScanInitGlobal(ClientContext &context,
 	if (indexed_vacuum_may_move_rowids) {
 		vacuum_lock = DuckTransactionManager::Get(attached).SharedVacuumLock();
 	}
+	if (!storage.ReadsLiveRowGroups(context)) {
+		// the indexes hold the row ids of the live row groups, this statement reads the ones from before a merge
+		return DuckTableScanInitGlobal(context, input, storage, bind_data);
+	}
 
 	auto &transaction = DuckTransaction::Get(context, storage.GetAttached());
 	for (auto entry : indexes.BuiltIndexEntries()) {

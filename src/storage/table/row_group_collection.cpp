@@ -209,9 +209,33 @@ shared_ptr<RowGroupSegmentTree> RowGroupCollection::GetRowGroups() const {
 	return owned_row_groups;
 }
 
-void RowGroupCollection::SetRowGroups(shared_ptr<RowGroupSegmentTree> new_row_groups) {
+ReaderRowGroups RowGroupCollection::GetLiveRowGroups() const {
 	lock_guard<mutex> guard(row_group_pointer_lock);
+	ReaderRowGroups result;
+	result.row_groups = owned_row_groups;
+	result.row_id_version = row_id_version;
+	return result;
+}
+
+void RowGroupCollection::SetRowGroups(shared_ptr<RowGroupSegmentTree> new_row_groups, bool row_ids_changed) {
+	lock_guard<mutex> guard(row_group_pointer_lock);
+	if (row_ids_changed) {
+		row_id_version++;
+	}
 	owned_row_groups = std::move(new_row_groups);
+}
+
+idx_t RowGroupCollection::GetScanEnd(RowGroupSegmentTree &row_groups, bool stale) const {
+	if (!stale) {
+		return row_groups.GetBaseRowId() + next_row_id.load();
+	}
+	// row groups that were replaced no longer grow
+	auto l = row_groups.Lock();
+	auto last_row_group = row_groups.GetLastSegment(l);
+	if (!last_row_group) {
+		return row_groups.GetBaseRowId();
+	}
+	return last_row_group->GetRowStart() + last_row_group->GetNode().count;
 }
 
 //===--------------------------------------------------------------------===//
@@ -325,10 +349,11 @@ void RowGroupCollection::Verify() {
 //===--------------------------------------------------------------------===//
 void RowGroupCollection::InitializeScan(Context &context, CollectionScanState &state,
                                         const vector<StorageIndex> &column_ids,
-                                        optional_ptr<TableFilterSet> table_filters) {
-	state.row_groups = GetRowGroups();
+                                        optional_ptr<TableFilterSet> table_filters,
+                                        optional_ptr<const ReaderRowGroups> reader_row_groups) {
+	state.row_groups = reader_row_groups ? reader_row_groups->row_groups : GetRowGroups();
 	auto row_group = state.GetRootSegment();
-	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
+	state.max_row = GetScanEnd(*state.row_groups, reader_row_groups && reader_row_groups->stale);
 	state.Initialize(context, GetTypes());
 	while (row_group && !row_group->GetNode().InitializeScan(state, *row_group)) {
 		row_group = state.GetNextRowGroup(*row_group);
@@ -365,12 +390,13 @@ bool RowGroupCollection::InitializeScanInRowGroup(ClientContext &context, Collec
 	return row_group.GetNode().InitializeScanWithOffset(state, row_group, vector_index, initialize_columns);
 }
 
-void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &state) {
+void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &state,
+                                                optional_ptr<const ReaderRowGroups> reader_row_groups) {
 	state.collection = this;
-	state.row_groups = GetRowGroups();
+	state.row_groups = reader_row_groups ? reader_row_groups->row_groups : GetRowGroups();
 	state.AssignRowGroup(state.GetRootSegment(*state.row_groups));
 	state.vector_index = 0;
-	state.max_row = state.row_groups->GetBaseRowId() + next_row_id.load();
+	state.max_row = GetScanEnd(*state.row_groups, reader_row_groups && reader_row_groups->stale);
 	state.batch_index = 0;
 	state.skipped_rows = 0;
 	state.claim_index.store(0, std::memory_order_relaxed);
@@ -2229,6 +2255,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	result.total_rows = new_total_rows;
 	result.next_row_id = new_next_row_id;
 	result.checkpointed_row_group_count = checkpointed_row_group_count;
+	result.row_ids_changed = writer.RowIdsChanged();
 	return result;
 }
 
@@ -2283,7 +2310,7 @@ void RowGroupCollection::InstallCheckpoint(CollectionCheckpointResult result, Ta
 	total_rows = result.total_rows;
 	next_row_id = result.next_row_id;
 	D_ASSERT(next_row_id.load() >= total_rows.load());
-	SetRowGroups(std::move(new_row_groups));
+	SetRowGroups(std::move(new_row_groups), result.row_ids_changed);
 	Verify();
 }
 
@@ -2349,9 +2376,11 @@ void RowGroupCollection::CommitDropTable() {
 //===--------------------------------------------------------------------===//
 // GetPartitionStats
 //===--------------------------------------------------------------------===//
-vector<PartitionStatistics> RowGroupCollection::GetPartitionStats(TransactionData transaction) const {
+vector<PartitionStatistics>
+RowGroupCollection::GetPartitionStats(TransactionData transaction,
+                                      optional_ptr<const ReaderRowGroups> reader_row_groups) const {
 	vector<PartitionStatistics> result;
-	auto row_groups = GetRowGroups();
+	auto row_groups = reader_row_groups ? reader_row_groups->row_groups : GetRowGroups();
 	for (auto &entry : row_groups->SegmentNodes()) {
 		result.push_back(RowGroup::GetPartitionStats(entry, transaction));
 	}
