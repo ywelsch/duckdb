@@ -1299,6 +1299,7 @@ struct CollectionCheckpointState {
 	      row_groups(row_groups) {
 		writers.resize(segment_count);
 		write_data.resize(segment_count);
+		merges.resize(segment_count);
 		dropped_segments = make_uniq_array<bool>(segment_count);
 		overridden_segments.resize(segment_count);
 	}
@@ -1319,14 +1320,15 @@ struct CollectionCheckpointState {
 	TableStatistics &global_stats;
 	RowGroupSegmentTree &row_groups;
 
-	//! Where the merges moved rows, collected from the vacuum tasks - null if this storage shifts other rows as well
+	//! The rows of a merge and the number of row groups it wrote
+	struct VacuumMerge {
+		RowIdRenumbering::Range rows;
+		idx_t target_count = 0;
+	};
+	//! Set by each vacuum task at the index of the first row group it wrote
+	vector<VacuumMerge> merges;
+	//! Where the checkpoint put the rows it wrote
 	shared_ptr<RowIdRenumbering> renumbering;
-	mutex renumbering_lock;
-
-	void AddRenumberingRun(RowIdRenumbering::Run run) {
-		lock_guard<mutex> guard(renumbering_lock);
-		renumbering->runs.push_back(std::move(run));
-	}
 
 	idx_t SegmentCount() const {
 		return writers.size();
@@ -1550,14 +1552,13 @@ public:
 		for (idx_t c = 0; c < types.size(); c++) {
 			column_ids.emplace_back(c);
 		}
+		// the scan also reads the row ids, to record where the rows go
 		DataChunk scan_chunk;
-		// the table columns of a scanned chunk, when the scan also reads the row ids to record where the rows go
 		DataChunk table_chunk;
 		vector<column_t> table_column_ids;
-		const bool record_row_ids = checkpoint_state.renumbering != nullptr;
 		if (remapper) {
 			remapper->InitializeMergeScan(scan_chunk, column_ids);
-		} else if (record_row_ids) {
+		} else {
 			for (idx_t c = 0; c < types.size(); c++) {
 				table_column_ids.emplace_back(c);
 			}
@@ -1566,10 +1567,8 @@ public:
 			scan_types.push_back(LogicalType::ROW_TYPE);
 			scan_chunk.Initialize(Allocator::DefaultAllocator(), scan_types);
 			table_chunk.InitializeEmpty(types);
-		} else {
-			scan_chunk.Initialize(Allocator::DefaultAllocator(), types);
 		}
-		RowIdRenumbering::Run renumbering_run;
+		RowIdRenumbering::Range merged_rows;
 
 		idx_t current_append_idx = 0;
 
@@ -1597,9 +1596,7 @@ public:
 				row_start = current_segment->GetRowStart();
 			}
 			auto &current_row_group = current_segment->GetNode();
-			if (record_row_ids) {
-				renumbering_run.sources.emplace_back(current_segment->GetRowStart(), current_row_group.count.load());
-			}
+			RowIdRenumbering::Source source(current_segment->GetRowStart(), current_row_group.count.load());
 
 			current_row_group.InitializeScan(scan_state.table_state, *current_segment);
 			while (true) {
@@ -1611,23 +1608,20 @@ public:
 				}
 				scan_chunk.Flatten();
 				const auto chunk_count = scan_chunk.size();
-				if (record_row_ids) {
-					auto old_ids = FlatVector::GetData<row_t>(scan_chunk.data[types.size()]);
-					auto &source = renumbering_run.sources.back();
-					for (idx_t i = 0; i < chunk_count; i++) {
-						source.SetKept(UnsafeNumericCast<idx_t>(old_ids[i]) - source.old_start);
-					}
-#ifdef DUCKDB_VERIFY_ROW_ID_RENUMBERING
-					renumbering_run.old_ids.insert(renumbering_run.old_ids.end(), old_ids, old_ids + chunk_count);
-#endif
+				auto old_ids = FlatVector::GetData<row_t>(scan_chunk.data[types.size()]);
+				for (idx_t i = 0; i < chunk_count; i++) {
+					source.SetKept(UnsafeNumericCast<idx_t>(old_ids[i]) - source.old_start);
 				}
+#ifdef DEBUG
+				merged_rows.old_ids.insert(merged_rows.old_ids.end(), old_ids, old_ids + chunk_count);
+#endif
 				// Buffer shifted rows and strip the scanned rowid column before appending to the new row groups.
-				if (!remapper && record_row_ids) {
+				if (!remapper) {
 					table_chunk.ReferenceColumns(scan_chunk, table_column_ids);
 				}
 				auto &append_chunk =
 				    remapper ? remapper->ProcessScanChunk(scan_chunk, row_start.GetIndex() + live_row_offset)
-				             : (record_row_ids ? table_chunk : scan_chunk);
+				             : table_chunk;
 				idx_t remaining = append_chunk.size();
 				while (remaining > 0) {
 					auto &current_append_row_group = new_row_groups[current_append_idx]->GetNode();
@@ -1652,11 +1646,7 @@ public:
 				}
 				live_row_offset += chunk_count;
 			}
-			if (record_row_ids) {
-				auto &source = renumbering_run.sources.back();
-				source.Finalize(renumbering_run.kept);
-				renumbering_run.kept += source.kept;
-			}
+			merged_rows.AddSource(std::move(source));
 			// drop the row group after merging
 			current_row_group.CommitDrop();
 			checkpoint_state.DropSegment(c_idx);
@@ -1682,10 +1672,9 @@ public:
 		if (remapper) {
 			remapper->Apply();
 		}
-		if (record_row_ids && renumbering_run.kept > 0) {
-			renumbering_run.new_start = row_start.GetIndex();
-			checkpoint_state.AddRenumberingRun(std::move(renumbering_run));
-		}
+		auto &merge = checkpoint_state.merges[segment_idx];
+		merge.rows = std::move(merged_rows);
+		merge.target_count = target_count;
 
 		// Explicitly end the timer for the vacuum tasks here.
 		timer.EndTimer();
@@ -1999,9 +1988,14 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		    MinValue<idx_t>(checkpointed_row_group_count, snapshot.row_group_count.GetIndex());
 	}
 	CollectionCheckpointState checkpoint_state(*this, writer, global_stats, *row_groups, checkpointed_row_group_count);
-	// records where the rows go: the merged ones, and all of them where row ids cannot have gaps
 	checkpoint_state.renumbering = make_shared_ptr<RowIdRenumbering>();
-	checkpoint_state.renumbering->dense = !writer.CanPersistRowIdGaps();
+	checkpoint_state.renumbering->old_end = row_groups->GetBaseRowId();
+	if (checkpointed_row_group_count > 0) {
+		// rows appended from here on keep their row ids
+		auto last_index = UnsafeNumericCast<int64_t>(checkpointed_row_group_count - 1);
+		auto last = row_groups->GetSegmentByIndex(last_index);
+		checkpoint_state.renumbering->old_end = last->GetRowStart() + last->GetNode().count;
+	}
 
 	auto &vacuum_state = checkpoint_state.vacuum_state;
 	InitializeVacuumState(checkpoint_state, vacuum_state);
@@ -2111,6 +2105,20 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	auto base_row_id = row_groups->GetBaseRowId();
 	auto can_persist_rowid_gaps = writer.CanPersistRowIdGaps();
 	unordered_set<idx_t> columns_with_incomplete_stats;
+	// records where the rows of a written row group were
+	idx_t merge_targets_left = 0;
+	auto record_rows = [&](idx_t segment_idx, idx_t row_start, idx_t source_row_start, idx_t row_count) {
+		auto &merge = checkpoint_state.merges[segment_idx];
+		if (merge.target_count > 0) {
+			// the first row group of a merge stands for all row groups the merge wrote
+			checkpoint_state.renumbering->AddMerge(row_start, std::move(merge.rows));
+			merge_targets_left = merge.target_count - 1;
+		} else if (merge_targets_left > 0) {
+			merge_targets_left--;
+		} else {
+			checkpoint_state.renumbering->AddKept(row_start, source_row_start, row_count);
+		}
+	};
 	for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
 		auto entry = checkpoint_state.GetSegment(segment_idx);
 		if (!entry) {
@@ -2128,12 +2136,12 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 			row_start = base_row_id + new_total_rows;
 			// If rowids must remain stable, dense old-storage output must not move this surviving row group.
 			D_ASSERT(vacuum_state.can_change_row_ids || row_start == source_row_start);
-			checkpoint_state.renumbering->AddShift(row_start, source_row_start, existing_row_group.count);
 		}
 		if (!row_group_writer) {
 			// row group was not checkpointed - this can happen if compressing is disabled for in-memory tables
 			D_ASSERT(row_start == source_row_start);
 			new_row_groups->AppendSegment(l, entry->ReferenceNode(), row_start);
+			record_rows(segment_idx, row_start, source_row_start, existing_row_group.count);
 			new_total_rows += existing_row_group.count;
 			new_next_row_id = MaxValue<idx_t>(new_next_row_id, row_start + existing_row_group.count - base_row_id);
 
@@ -2182,6 +2190,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		}
 
 		writer.AddRowGroup(std::move(pointer), std::move(row_group_writer));
+		record_rows(segment_idx, row_start, source_row_start, row_group.count);
 		new_total_rows += row_group.count;
 		new_next_row_id = MaxValue<idx_t>(new_next_row_id, row_start + row_group.count - base_row_id);
 		new_row_groups->AppendSegment(l, std::move(new_row_group), row_start);
@@ -2372,33 +2381,13 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	result.next_row_id = MaxValue<idx_t>(new_next_row_id, snapshot.next_row_id);
 	result.checkpointed_row_group_count = checkpointed_row_group_count;
 	result.row_ids_changed = writer.RowIdsChanged();
-	if (checkpoint_state.renumbering) {
-		auto &runs = checkpoint_state.renumbering->runs;
-		for (auto &run : runs) {
-			// a merge that moved a row is known to have changed row ids: only then the row id version advances
-			if (run.MovedRows() && !writer.RowIdsChanged()) {
-				throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
-				                        info->GetTableName());
-			}
-		}
-		idx_t shifted_rows = 0;
-		for (auto &shift : checkpoint_state.renumbering->shifts) {
-			if (shift.new_start != shift.merged_start && !writer.RowIdsChanged()) {
-				throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
-				                        info->GetTableName());
-			}
-			shifted_rows += shift.count;
-		}
-		if (checkpoint_state.renumbering->dense && shifted_rows != new_total_rows) {
-			throw InternalException("A checkpoint of table %s recorded where %d of %d rows went", info->GetTableName(),
-			                        shifted_rows, new_total_rows);
-		}
-		std::sort(runs.begin(), runs.end(), [](const RowIdRenumbering::Run &left, const RowIdRenumbering::Run &right) {
-			return left.new_start < right.new_start;
-		});
-		checkpoint_state.renumbering->Verify();
-		result.renumbering = std::move(checkpoint_state.renumbering);
+	if (checkpoint_state.renumbering->MovedRows() && !writer.RowIdsChanged()) {
+		// the row id version only advances with that flag
+		throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
+		                        info->GetTableName());
 	}
+	checkpoint_state.renumbering->Verify();
+	result.renumbering = std::move(checkpoint_state.renumbering);
 	return result;
 }
 

@@ -50,7 +50,20 @@ idx_t RowIdRenumbering::Source::Select(idx_t rank) const {
 	return word * 64 + CountZeros<uint64_t>::Trailing(bits);
 }
 
-bool RowIdRenumbering::Run::MovedRows() const {
+void RowIdRenumbering::Range::AddSource(Source source) {
+	source.Finalize(count);
+	count += source.kept;
+	if (sources.empty()) {
+		old_start = source.old_start;
+	}
+	old_count = source.old_start + source.count - old_start;
+	sources.push_back(std::move(source));
+}
+
+bool RowIdRenumbering::Range::MovedRows() const {
+	if (sources.empty()) {
+		return new_start != old_start;
+	}
 	// nothing moved if every row of the first row groups was kept, up to the last kept row
 	idx_t expected_start = new_start;
 	for (auto &source : sources) {
@@ -65,240 +78,195 @@ bool RowIdRenumbering::Run::MovedRows() const {
 	return false;
 }
 
-//! The last run that starts at or before the new row id, if the row id is one of its rows
-static optional_ptr<const RowIdRenumbering::Run> FindRunOfNewId(const vector<RowIdRenumbering::Run> &runs, idx_t id) {
-	auto entry = std::upper_bound(runs.begin(), runs.end(), id,
-	                              [](idx_t value, const RowIdRenumbering::Run &run) { return value < run.new_start; });
-	if (entry == runs.begin()) {
-		return nullptr;
+void RowIdRenumbering::Range::ToOld(idx_t position, idx_t row_count, row_t *old_ids) const {
+	if (sources.empty()) {
+		for (idx_t i = 0; i < row_count; i++) {
+			old_ids[i] = UnsafeNumericCast<row_t>(old_start + position + i);
+		}
+		return;
 	}
-	--entry;
-	if (id - entry->new_start >= entry->kept) {
-		return nullptr;
+	// the merged row group that holds the row, row groups without kept rows share kept_before with the next one
+	auto source = std::upper_bound(sources.begin(), sources.end(), position,
+	                               [](idx_t value, const Source &entry) { return value < entry.kept_before; });
+	--source;
+	// walk the kept rows from the row on
+	auto offset = source->Select(position - source->kept_before);
+	auto word = offset / 64;
+	auto bits = source->kept_mask[word] & ~((uint64_t(1) << (offset % 64)) - 1);
+	for (idx_t i = 0; i < row_count; i++) {
+		while (!bits) {
+			word++;
+			if (word == source->kept_mask.size()) {
+				// the next merged row group that has kept rows
+				do {
+					source++;
+				} while (source->kept == 0);
+				word = 0;
+			}
+			bits = source->kept_mask[word];
+		}
+		old_ids[i] = UnsafeNumericCast<row_t>(source->old_start + word * 64 + CountZeros<uint64_t>::Trailing(bits));
+		bits &= bits - 1;
 	}
-	return &*entry;
 }
 
-//! The merged row group of the run that holds the row at the position among the kept rows of the run
-static const RowIdRenumbering::Source &FindSourceOfRank(const RowIdRenumbering::Run &run, idx_t rank) {
-	auto entry = std::upper_bound(
-	    run.sources.begin(), run.sources.end(), rank,
-	    [](idx_t value, const RowIdRenumbering::Source &source) { return value < source.kept_before; });
-	D_ASSERT(entry != run.sources.begin());
-	--entry;
-	// row groups of which no row was kept share kept_before with the next one, which upper_bound steps over
-	D_ASSERT(rank - entry->kept_before < entry->kept);
-	return *entry;
-}
-
-void RowIdRenumbering::AddShift(idx_t new_start, idx_t merged_start, idx_t count) {
-	if (!shifts.empty()) {
-		auto &last = shifts.back();
-		if (last.new_start + last.count == new_start && last.merged_start + last.count == merged_start) {
-			// moved by as much as the rows before them
+void RowIdRenumbering::AddKept(idx_t new_start, idx_t old_start, idx_t count) {
+	if (!ranges.empty()) {
+		auto &last = ranges.back();
+		if (last.sources.empty() && last.new_start + last.count == new_start &&
+		    last.old_start + last.old_count == old_start) {
+			// kept like the row group before it, and moved by as much
 			last.count += count;
+			last.old_count += count;
 			return;
 		}
 	}
-	shifts.push_back(Shift {new_start, merged_start, count});
+	Range range;
+	range.new_start = new_start;
+	range.count = count;
+	range.old_start = old_start;
+	range.old_count = count;
+	ranges.push_back(std::move(range));
+}
+
+void RowIdRenumbering::AddMerge(idx_t new_start, Range merge) {
+	merge.new_start = new_start;
+	ranges.push_back(std::move(merge));
+}
+
+bool RowIdRenumbering::MovedRows() const {
+	for (auto &range : ranges) {
+		if (range.MovedRows()) {
+			return true;
+		}
+	}
+	return false;
 }
 
 row_t RowIdRenumbering::ToOld(row_t new_id) const {
-	if (!dense) {
-		return MergedToOld(new_id);
-	}
 	const auto id = UnsafeNumericCast<idx_t>(new_id);
-	auto shift = std::upper_bound(shifts.begin(), shifts.end(), id,
-	                              [](idx_t value, const Shift &entry) { return value < entry.new_start; });
-	if (shift == shifts.begin()) {
+	// the last range that starts at or before the row id
+	auto range = std::upper_bound(ranges.begin(), ranges.end(), id,
+	                              [](idx_t value, const Range &entry) { return value < entry.new_start; });
+	if (range == ranges.begin()) {
 		return new_id;
 	}
-	--shift;
-	if (id - shift->new_start >= shift->count) {
-		// a row that was appended after the checkpoint
+	--range;
+	if (id - range->new_start >= range->count) {
+		// a row that the checkpoint did not write: it was appended since
 		return new_id;
 	}
-	return MergedToOld(UnsafeNumericCast<row_t>(shift->merged_start + (id - shift->new_start)));
+	row_t old_id;
+	range->ToOld(id - range->new_start, 1, &old_id);
+	return old_id;
 }
 
 void RowIdRenumbering::ToOld(idx_t first_new_id, idx_t count, row_t *old_ids) const {
-	if (!dense) {
-		MergedToOld(first_new_id, count, old_ids);
-		return;
-	}
 	idx_t done = 0;
-	// the first shift that ends after the first row id
-	auto shift = std::upper_bound(shifts.begin(), shifts.end(), first_new_id, [](idx_t value, const Shift &entry) {
+	// the first range that ends after the first row id
+	auto range = std::upper_bound(ranges.begin(), ranges.end(), first_new_id, [](idx_t value, const Range &entry) {
 		return value < entry.new_start + entry.count;
 	});
 	while (done < count) {
 		const auto id = first_new_id + done;
-		if (shift == shifts.end() || id < shift->new_start) {
+		if (range == ranges.end() || id < range->new_start) {
 			// rows that the checkpoint did not write, up to the next ones it wrote
-			const auto unmoved_end = shift == shifts.end() ? first_new_id + count : shift->new_start;
-			const auto unmoved = MinValue<idx_t>(count - done, unmoved_end - id);
-			for (idx_t i = 0; i < unmoved; i++) {
+			const auto unchanged_end = range == ranges.end() ? first_new_id + count : range->new_start;
+			const auto unchanged = MinValue<idx_t>(count - done, unchanged_end - id);
+			for (idx_t i = 0; i < unchanged; i++) {
 				old_ids[done + i] = UnsafeNumericCast<row_t>(id + i);
 			}
-			done += unmoved;
+			done += unchanged;
 			continue;
 		}
-		const auto offset = id - shift->new_start;
-		const auto moved = MinValue<idx_t>(count - done, shift->count - offset);
-		MergedToOld(shift->merged_start + offset, moved, old_ids + done);
-		done += moved;
-		++shift;
+		const auto position = id - range->new_start;
+		const auto written = MinValue<idx_t>(count - done, range->count - position);
+		range->ToOld(position, written, old_ids + done);
+		done += written;
+		++range;
 	}
 }
 
 bool RowIdRenumbering::TryToNew(row_t old_id, row_t &new_id) const {
-	if (!TryToMerged(old_id, new_id)) {
-		return false;
-	}
-	if (!dense) {
+	const auto id = UnsafeNumericCast<idx_t>(old_id);
+	if (id >= old_end) {
+		new_id = old_id;
 		return true;
 	}
-	const auto id = UnsafeNumericCast<idx_t>(new_id);
-	// the last shift whose rows start at or before the row id
-	auto shift = std::upper_bound(shifts.begin(), shifts.end(), id,
-	                              [](idx_t value, const Shift &entry) { return value < entry.merged_start; });
-	if (shift == shifts.begin()) {
+	// the last range whose rows had row ids from at or before the row id on
+	auto range = std::upper_bound(ranges.begin(), ranges.end(), id,
+	                              [](idx_t value, const Range &entry) { return value < entry.old_start; });
+	if (range == ranges.begin()) {
 		return false;
 	}
-	--shift;
-	if (id - shift->merged_start >= shift->count) {
-		// no row that the checkpoint wrote: never assume that the row id stayed the same
+	--range;
+	if (id - range->old_start >= range->old_count) {
+		// in a row group that the checkpoint dropped
 		return false;
 	}
-	new_id = UnsafeNumericCast<row_t>(shift->new_start + (id - shift->merged_start));
-	return true;
-}
-
-row_t RowIdRenumbering::MergedToOld(row_t new_id) const {
-	const auto id = UnsafeNumericCast<idx_t>(new_id);
-	auto run = FindRunOfNewId(runs, id);
-	if (!run) {
-		return new_id;
+	if (range->sources.empty()) {
+		new_id = UnsafeNumericCast<row_t>(range->new_start + (id - range->old_start));
+		return true;
 	}
-	const auto rank = id - run->new_start;
-	auto &source = FindSourceOfRank(*run, rank);
-	return UnsafeNumericCast<row_t>(source.old_start + source.Select(rank - source.kept_before));
-}
-
-void RowIdRenumbering::MergedToOld(idx_t first_new_id, idx_t count, row_t *old_ids) const {
-	idx_t done = 0;
-	// the first run that ends after the first row id
-	auto run = std::upper_bound(runs.begin(), runs.end(), first_new_id,
-	                            [](idx_t value, const Run &entry) { return value < entry.new_start + entry.kept; });
-	while (done < count) {
-		const auto id = first_new_id + done;
-		if (run == runs.end() || id < run->new_start) {
-			// rows that no merge moved, up to the next run
-			const auto unmoved_end = run == runs.end() ? first_new_id + count : run->new_start;
-			const auto unmoved = MinValue<idx_t>(count - done, unmoved_end - id);
-			for (idx_t i = 0; i < unmoved; i++) {
-				old_ids[done + i] = UnsafeNumericCast<row_t>(id + i);
-			}
-			done += unmoved;
-			continue;
-		}
-		// walk the kept rows of the run from the first row id on
-		auto rank = id - run->new_start;
-		auto source = &FindSourceOfRank(*run, rank);
-		auto offset = source->Select(rank - source->kept_before);
-		auto word = offset / 64;
-		// the kept rows of the block from the row on
-		auto bits = source->kept_mask[word] & ~((uint64_t(1) << (offset % 64)) - 1);
-		while (done < count && rank < run->kept) {
-			while (!bits) {
-				word++;
-				if (word == source->kept_mask.size()) {
-					// the next merged row group that has kept rows
-					do {
-						source++;
-					} while (source->kept == 0);
-					word = 0;
-				}
-				bits = source->kept_mask[word];
-			}
-			old_ids[done++] =
-			    UnsafeNumericCast<row_t>(source->old_start + word * 64 + CountZeros<uint64_t>::Trailing(bits));
-			bits &= bits - 1;
-			rank++;
-		}
-		if (rank == run->kept) {
-			++run;
-		}
+	auto source = std::upper_bound(range->sources.begin(), range->sources.end(), id,
+	                               [](idx_t value, const Source &entry) { return value < entry.old_start; });
+	--source;
+	idx_t rank;
+	if (id - source->old_start >= source->count || !source->TryGetRank(id - source->old_start, rank)) {
+		// between two merged row groups, or a row that the merge left out
+		return false;
 	}
-}
-
-bool RowIdRenumbering::TryToMerged(row_t old_id, row_t &new_id) const {
-	const auto id = UnsafeNumericCast<idx_t>(old_id);
-	// the last run whose first merged row group starts at or before the row id
-	auto run = std::upper_bound(runs.begin(), runs.end(), id,
-	                            [](idx_t value, const Run &entry) { return value < entry.sources.front().old_start; });
-	if (run != runs.begin()) {
-		--run;
-		auto &last_source = run->sources.back();
-		if (id < last_source.old_start + last_source.count) {
-			// within the row groups of the merge: either a kept row, a row that was left out, or no row at all
-			auto source = std::upper_bound(run->sources.begin(), run->sources.end(), id,
-			                               [](idx_t value, const Source &entry) { return value < entry.old_start; });
-			--source;
-			idx_t rank;
-			if (id - source->old_start >= source->count || !source->TryGetRank(id - source->old_start, rank)) {
-				return false;
-			}
-			new_id = UnsafeNumericCast<row_t>(run->new_start + source->kept_before + rank);
-			return true;
-		}
-	}
-	new_id = old_id;
+	new_id = UnsafeNumericCast<row_t>(range->new_start + source->kept_before + rank);
 	return true;
 }
 
 void RowIdRenumbering::Verify() const {
-#ifdef DUCKDB_VERIFY_ROW_ID_RENUMBERING
-	for (auto &run : runs) {
-		if (run.kept != run.old_ids.size()) {
-			throw InternalException("Row id renumbering: %d kept rows recorded for %d row ids", run.kept,
-			                        run.old_ids.size());
+#ifdef DEBUG
+	for (auto &range : ranges) {
+		if (range.sources.empty()) {
+			continue;
 		}
-		vector<row_t> sequence(run.kept);
-		MergedToOld(run.new_start, run.kept, sequence.data());
-		for (idx_t k = 0; k < run.kept; k++) {
-			const auto new_id = UnsafeNumericCast<row_t>(run.new_start + k);
+		if (range.count != range.old_ids.size()) {
+			throw InternalException("Row id renumbering: %d kept rows recorded for %d row ids", range.count,
+			                        range.old_ids.size());
+		}
+		vector<row_t> sequence(range.count);
+		ToOld(range.new_start, range.count, sequence.data());
+		for (idx_t k = 0; k < range.count; k++) {
+			const auto new_id = UnsafeNumericCast<row_t>(range.new_start + k);
 			row_t translated;
-			if (MergedToOld(new_id) != run.old_ids[k] || sequence[k] != run.old_ids[k] ||
-			    !TryToMerged(run.old_ids[k], translated) || translated != new_id) {
+			if (ToOld(new_id) != range.old_ids[k] || sequence[k] != range.old_ids[k] ||
+			    !TryToNew(range.old_ids[k], translated) || translated != new_id) {
 				throw InternalException("Row id renumbering: row %d of the merge at %d does not translate both ways", k,
-				                        run.new_start);
+				                        range.new_start);
 			}
 		}
 		// every row id of the merged row groups that is not a kept row was left out
 		idx_t next_kept = 0;
-		for (auto &source : run.sources) {
-			for (idx_t offset = 0; offset < source.count; offset++) {
-				const auto old_id = UnsafeNumericCast<row_t>(source.old_start + offset);
-				if (next_kept < run.old_ids.size() && run.old_ids[next_kept] == old_id) {
-					next_kept++;
-					continue;
-				}
-				row_t translated;
-				if (TryToMerged(old_id, translated)) {
-					throw InternalException("Row id renumbering: removed row %d translates to %d", old_id, translated);
-				}
+		for (idx_t offset = 0; offset < range.old_count; offset++) {
+			const auto old_id = UnsafeNumericCast<row_t>(range.old_start + offset);
+			if (next_kept < range.old_ids.size() && range.old_ids[next_kept] == old_id) {
+				next_kept++;
+				continue;
+			}
+			row_t translated;
+			if (TryToNew(old_id, translated)) {
+				throw InternalException("Row id renumbering: removed row %d translates to %d", old_id, translated);
 			}
 		}
 	}
-	// every row that was moved translates both ways, one by one and as a range
-	for (auto &shift : shifts) {
-		vector<row_t> sequence(shift.count);
-		ToOld(shift.new_start, shift.count, sequence.data());
-		for (idx_t k = 0; k < shift.count; k++) {
-			const auto new_id = UnsafeNumericCast<row_t>(shift.new_start + k);
+	// the rows of the row groups that were kept as they are translate both ways, one by one and as a range
+	for (auto &range : ranges) {
+		if (!range.sources.empty()) {
+			continue;
+		}
+		vector<row_t> sequence(range.count);
+		ToOld(range.new_start, range.count, sequence.data());
+		for (idx_t k = 0; k < range.count; k++) {
+			const auto new_id = UnsafeNumericCast<row_t>(range.new_start + k);
 			row_t translated;
-			if (ToOld(new_id) != sequence[k] || !TryToNew(sequence[k], translated) || translated != new_id) {
+			if (sequence[k] != UnsafeNumericCast<row_t>(range.old_start + k) || ToOld(new_id) != sequence[k] ||
+			    !TryToNew(sequence[k], translated) || translated != new_id) {
 				throw InternalException("Row id renumbering: row %d does not translate both ways", new_id);
 			}
 		}

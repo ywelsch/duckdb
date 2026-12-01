@@ -91,7 +91,7 @@ struct CollectionCheckpointResult {
 	idx_t checkpointed_row_group_count = 0;
 	//! Whether rows get new row ids when these row groups are installed
 	bool row_ids_changed = false;
-	//! Where the merged rows went, if this storage keeps the row ids of all other rows
+	//! Where the checkpoint put the rows it wrote
 	shared_ptr<RowIdRenumbering> renumbering;
 };
 
