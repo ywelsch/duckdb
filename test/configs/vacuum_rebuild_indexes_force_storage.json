@@ -29,7 +29,8 @@
         "test/sql/storage/vacuum_checkpoint_concurrent_create_table.test_slow",
         "test/sql/storage/vacuum_checkpoint_concurrent_insert.test_slow",
         "test/sql/storage/vacuum_checkpoint_insert_row_groups.test_slow",
-        "test/sql/storage/vacuum_checkpoint_open_insert_transaction.test_slow"
+        "test/sql/storage/vacuum_checkpoint_open_insert_transaction.test_slow",
+        "test/sql/storage/vacuum_checkpoint_transaction_row_ids_appended.test_slow"
       ]
     },
     {
