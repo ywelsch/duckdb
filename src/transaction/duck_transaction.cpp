@@ -68,6 +68,22 @@ ReaderRowGroups DuckTransaction::PinRowIds(const shared_ptr<RowGroupCollection> 
 	return result;
 }
 
+void DuckTransaction::InheritRowIdPin(RowGroupCollection &source, const shared_ptr<RowGroupCollection> &target) {
+	if (!has_row_id_pins) {
+		return;
+	}
+	lock_guard<mutex> guard(row_id_pin_lock);
+	auto entry = row_id_pins.find(source);
+	if (entry == row_id_pins.end()) {
+		return;
+	}
+	const auto version = entry->second.second;
+	// only a copy that carries a pin takes over the row id version and the records of the checkpoints
+	target->InheritRowIds(source);
+	target->PinRowIds(version);
+	row_id_pins.emplace(*target, make_pair(target, version));
+}
+
 optional_idx DuckTransaction::GetRowIdPin(RowGroupCollection &collection) {
 	if (!has_row_id_pins) {
 		return optional_idx();

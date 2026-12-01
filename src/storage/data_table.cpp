@@ -111,6 +111,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 	lock_guard<mutex> parent_lock(parent.append_lock);
 
 	this->row_groups = parent.row_groups->AddColumn(context, new_column, default_executor);
+	DuckTransaction::Get(context, db).InheritRowIdPin(*parent.row_groups, row_groups);
 
 	// also add this column to client local storage
 	local_storage.AddColumn(context, parent, *this, new_column, default_executor);
@@ -157,6 +158,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
 
 	// alter the row_groups and remove the column from each of them
 	this->row_groups = parent.row_groups->RemoveColumn(removed_column);
+	DuckTransaction::Get(context, db).InheritRowIdPin(*parent.row_groups, row_groups);
 
 	// scan the original table, and fill the new column with the transformed value
 	local_storage.DropColumn(context, parent, *this, removed_column);
@@ -235,6 +237,7 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 		                                   VisibilityBound::Through(transaction_manager.GetLastCommit()));
 		row_groups = parent.row_groups->AlterType(context, changed_idx, target_type, bound_columns, cast_expr,
 		                                          rewrite_visibility);
+		transaction.InheritRowIdPin(*parent.row_groups, row_groups);
 
 		// scan the original table, and fill the new column with the transformed value
 		local_storage.ChangeType(context, parent, *this, changed_idx, target_type, bound_columns, cast_expr);

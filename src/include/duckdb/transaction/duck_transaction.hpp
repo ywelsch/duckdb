@@ -81,6 +81,8 @@ public:
 	ReaderRowGroups PinRowIds(const shared_ptr<RowGroupCollection> &collection);
 	//! The row id version of the table whose row ids the transaction keeps seeing, if any
 	optional_idx GetRowIdPin(RowGroupCollection &collection);
+	//! An ALTER of this transaction copied the table: the row ids it has seen of the table stay the ones it sees
+	void InheritRowIdPin(RowGroupCollection &source, const shared_ptr<RowGroupCollection> &target);
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;

@@ -278,6 +278,10 @@ public:
 	ReaderRowGroups GetLiveRowGroups() const;
 	//! The live row groups, with their row ids pinned: they can be translated to later ones until UnpinRowIds
 	ReaderRowGroups PinRowIds();
+	//! Pins a row id version that a transaction pinned in the collection this one was copied from
+	void PinRowIds(idx_t version);
+	//! Takes over the row id version of the collection this one is a copy of, and how to translate to it
+	void InheritRowIds(const RowGroupCollection &source);
 	void UnpinRowIds(idx_t version);
 	//! Translates between the row ids of a pinned version and those of a later one - null if they are the same
 	shared_ptr<const RowIdTranslation> GetRowIdTranslation(idx_t pinned_version, idx_t version) const;

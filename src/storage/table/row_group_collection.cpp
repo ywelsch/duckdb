@@ -217,6 +217,18 @@ ReaderRowGroups RowGroupCollection::GetLiveRowGroups() const {
 	return result;
 }
 
+void RowGroupCollection::PinRowIds(idx_t version) {
+	lock_guard<mutex> guard(row_group_pointer_lock);
+	row_id_pins[version]++;
+}
+
+void RowGroupCollection::InheritRowIds(const RowGroupCollection &source) {
+	// the rows are copied with their row ids: a transaction that has seen older ones keeps translating
+	lock_guard<mutex> guard(source.row_group_pointer_lock);
+	row_id_version = source.row_id_version;
+	renumberings = source.renumberings;
+}
+
 ReaderRowGroups RowGroupCollection::PinRowIds() {
 	lock_guard<mutex> guard(row_group_pointer_lock);
 	row_id_pins[row_id_version]++;
@@ -2348,13 +2360,15 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 	result.row_ids_changed = writer.RowIdsChanged();
 	if (checkpoint_state.renumbering) {
 		auto &runs = checkpoint_state.renumbering->runs;
-#ifdef DEBUG
 		for (auto &run : runs) {
 			// a merge that moved a row is known to have changed row ids: only then the row id version advances
-			D_ASSERT(writer.RowIdsChanged() || run.old_ids.empty() ||
-			         UnsafeNumericCast<idx_t>(run.old_ids.back()) == run.new_start + run.old_ids.size() - 1);
+			const bool moved = !run.old_ids.empty() &&
+			                   UnsafeNumericCast<idx_t>(run.old_ids.back()) != run.new_start + run.old_ids.size() - 1;
+			if (moved && !writer.RowIdsChanged()) {
+				throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
+				                        info->GetTableName());
+			}
 		}
-#endif
 		std::sort(runs.begin(), runs.end(), [](const RowIdRenumbering::Run &left, const RowIdRenumbering::Run &right) {
 			return left.new_start < right.new_start;
 		});
