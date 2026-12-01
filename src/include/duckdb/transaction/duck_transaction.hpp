@@ -83,6 +83,8 @@ public:
 	optional_idx GetRowIdPin(RowGroupCollection &collection);
 	//! An ALTER of this transaction copied the table: the row ids it has seen of the table stay the ones it sees
 	void InheritRowIdPin(RowGroupCollection &source, const shared_ptr<RowGroupCollection> &target);
+	//! Lets go of the row ids the transaction has seen, when it ends
+	void ReleaseRowIdPins();
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;

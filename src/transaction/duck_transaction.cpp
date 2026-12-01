@@ -51,9 +51,16 @@ SnapshotView DuckTransaction::GetSnapshotView() const {
 }
 
 DuckTransaction::~DuckTransaction() {
+	ReleaseRowIdPins();
+}
+
+void DuckTransaction::ReleaseRowIdPins() {
+	lock_guard<mutex> guard(row_id_pin_lock);
 	for (auto &pin : row_id_pins) {
 		pin.second.first->UnpinRowIds(pin.second.second);
 	}
+	row_id_pins.clear();
+	has_row_id_pins = false;
 }
 
 ReaderRowGroups DuckTransaction::PinRowIds(const shared_ptr<RowGroupCollection> &collection) {
