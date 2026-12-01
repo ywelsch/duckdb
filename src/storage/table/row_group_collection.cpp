@@ -1597,6 +1597,9 @@ public:
 				row_start = current_segment->GetRowStart();
 			}
 			auto &current_row_group = current_segment->GetNode();
+			if (record_row_ids) {
+				renumbering_run.sources.emplace_back(current_segment->GetRowStart(), current_row_group.count.load());
+			}
 
 			current_row_group.InitializeScan(scan_state.table_state, *current_segment);
 			while (true) {
@@ -1610,7 +1613,13 @@ public:
 				const auto chunk_count = scan_chunk.size();
 				if (record_row_ids) {
 					auto old_ids = FlatVector::GetData<row_t>(scan_chunk.data[types.size()]);
+					auto &source = renumbering_run.sources.back();
+					for (idx_t i = 0; i < chunk_count; i++) {
+						source.SetKept(UnsafeNumericCast<idx_t>(old_ids[i]) - source.old_start);
+					}
+#ifdef DUCKDB_VERIFY_ROW_ID_RENUMBERING
 					renumbering_run.old_ids.insert(renumbering_run.old_ids.end(), old_ids, old_ids + chunk_count);
+#endif
 				}
 				// Buffer shifted rows and strip the scanned rowid column before appending to the new row groups.
 				if (!remapper && record_row_ids) {
@@ -1643,7 +1652,11 @@ public:
 				}
 				live_row_offset += chunk_count;
 			}
-			renumbering_run.old_end = current_segment->GetRowStart() + current_row_group.count;
+			if (record_row_ids) {
+				auto &source = renumbering_run.sources.back();
+				source.Finalize(renumbering_run.kept);
+				renumbering_run.kept += source.kept;
+			}
 			// drop the row group after merging
 			current_row_group.CommitDrop();
 			checkpoint_state.DropSegment(c_idx);
@@ -1669,9 +1682,8 @@ public:
 		if (remapper) {
 			remapper->Apply();
 		}
-		if (record_row_ids) {
+		if (record_row_ids && renumbering_run.kept > 0) {
 			renumbering_run.new_start = row_start.GetIndex();
-			renumbering_run.old_begin = row_start.GetIndex();
 			checkpoint_state.AddRenumberingRun(std::move(renumbering_run));
 		}
 
@@ -2364,9 +2376,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		auto &runs = checkpoint_state.renumbering->runs;
 		for (auto &run : runs) {
 			// a merge that moved a row is known to have changed row ids: only then the row id version advances
-			const bool moved = !run.old_ids.empty() &&
-			                   UnsafeNumericCast<idx_t>(run.old_ids.back()) != run.new_start + run.old_ids.size() - 1;
-			if (moved && !writer.RowIdsChanged()) {
+			if (run.MovedRows() && !writer.RowIdsChanged()) {
 				throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
 				                        info->GetTableName());
 			}
@@ -2374,6 +2384,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		std::sort(runs.begin(), runs.end(), [](const RowIdRenumbering::Run &left, const RowIdRenumbering::Run &right) {
 			return left.new_start < right.new_start;
 		});
+		checkpoint_state.renumbering->Verify();
 		result.renumbering = std::move(checkpoint_state.renumbering);
 	}
 	return result;

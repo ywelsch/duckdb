@@ -117,7 +117,7 @@ idx_t RowIdColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t c
 	ScanCommittedRange(row_start, state.offset_in_column, count, result);
 	if (auto translation = GetTranslation(state)) {
 		result.Flatten();
-		translation->ToPinned(result, count);
+		translation->ToPinned(row_start + state.offset_in_column, count, result);
 		translation->VerifyIncreasing(result, count);
 	}
 	state.offset_in_column += count;
