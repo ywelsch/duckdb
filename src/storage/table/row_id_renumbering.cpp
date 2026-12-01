@@ -43,7 +43,8 @@ bool RowIdRenumbering::TryToNew(row_t old_id, row_t &new_id) const {
 	return true;
 }
 
-RowIdTranslation::RowIdTranslation(vector<shared_ptr<const RowIdRenumbering>> steps_p) : steps(std::move(steps_p)) {
+RowIdTranslation::RowIdTranslation(vector<shared_ptr<const RowIdRenumbering>> steps_p, bool increasing_p)
+    : steps(std::move(steps_p)), increasing(increasing_p) {
 }
 
 row_t RowIdTranslation::ToPinned(row_t row_id) const {
@@ -59,6 +60,34 @@ void RowIdTranslation::ToPinned(Vector &row_ids, idx_t count) const {
 	for (idx_t i = 0; i < count; i++) {
 		data[i] = ToPinned(data[i]);
 	}
+}
+
+void RowIdTranslation::VerifyIncreasing(Vector &row_ids, idx_t count) const {
+	if (!increasing) {
+		return;
+	}
+	auto data = FlatVector::GetData<row_t>(row_ids);
+	for (idx_t i = 1; i < count; i++) {
+		if (data[i] <= data[i - 1]) {
+			throw InternalException("Translated row ids %d and %d of a scan are not in the order of the rows",
+			                        data[i - 1], data[i]);
+		}
+	}
+}
+
+bool RowIdTranslation::TryGetPinnedRange(idx_t first_row_id, idx_t last_row_id, idx_t &first, idx_t &end) const {
+	if (!increasing || last_row_id < first_row_id) {
+		return false;
+	}
+	auto pinned_first = ToPinned(UnsafeNumericCast<row_t>(first_row_id));
+	auto pinned_last = ToPinned(UnsafeNumericCast<row_t>(last_row_id));
+	if (pinned_last < pinned_first) {
+		throw InternalException("Translated row ids %d and %d are not in the order of the rows", pinned_first,
+		                        pinned_last);
+	}
+	first = UnsafeNumericCast<idx_t>(pinned_first);
+	end = UnsafeNumericCast<idx_t>(pinned_last) + 1;
+	return true;
 }
 
 row_t RowIdTranslation::FromPinned(row_t row_id) const {

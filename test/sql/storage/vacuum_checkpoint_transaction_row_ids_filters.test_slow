@@ -1,0 +1,137 @@
+# name: test/sql/storage/vacuum_checkpoint_transaction_row_ids_filters.test_slow
+# description: Filters on row ids that a transaction has seen, pushed into the scan and not, after checkpoints moved the rows
+# group: [storage]
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+foreach version memory latest v2.0.0
+
+onlyif version=memory
+statement ok
+ATTACH ':memory:' AS db
+
+skipif version=memory
+statement ok
+ATTACH '{TEST_DIR}/vacuum_checkpoint_transaction_row_ids_filters_{version}.db' AS db (STORAGE_VERSION '{version}')
+
+# twenty row groups
+statement ok
+CREATE TABLE db.test AS SELECT range AS i, 'row_' || range AS s FROM range(2457600);
+
+statement ok
+CHECKPOINT db
+
+# the last ten row groups keep one row in twenty
+statement ok
+DELETE FROM db.test WHERE i >= 1228800 AND i % 20 <> 0
+
+# a reader that does not see the next delete: the first checkpoint leaves those row groups alone
+# (where a checkpoint vacuums next to such a reader at all)
+skipif version=v2.0.0
+statement ok con0
+BEGIN
+
+skipif version=v2.0.0
+query I con0
+SELECT COUNT(*) FROM db.test
+----
+1290240
+
+# the first ten row groups keep one row in twenty
+statement ok
+DELETE FROM db.test WHERE i < 1228800 AND i % 20 <> 0
+
+# the transaction sees every row at the row id that equals i
+statement ok con1
+BEGIN
+
+query II con1
+SELECT COUNT(*), COUNT(*) FILTER (WHERE rowid = i) FROM db.test
+----
+122880	122880
+
+statement ok con2
+CHECKPOINT db
+
+skipif version=v2.0.0
+query I con2
+SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.test')
+----
+11
+
+onlyif version=v2.0.0
+query I con2
+SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.test')
+----
+1
+
+# rows that another transaction inserts afterwards
+statement ok con2
+INSERT INTO db.test SELECT 5000000 + range, 'new' FROM range(5000)
+
+skipif version=v2.0.0
+statement ok con0
+COMMIT
+
+# the second checkpoint moves the rows of the first one again
+skipif version=v2.0.0
+statement ok con2
+CHECKPOINT db
+
+skipif version=v2.0.0
+query II con2
+SELECT COUNT(DISTINCT row_group_id), (SELECT rowid FROM db.test WHERE i = 1228820) FROM pragma_storage_info('db.test')
+----
+2	61441
+
+# each filter once pushed into the scan and once computed on its output
+query II con1
+SELECT (SELECT COUNT(*) FROM db.test WHERE rowid BETWEEN 100000 AND 300000), (SELECT COUNT(*) FROM db.test WHERE rowid + 0 BETWEEN 100000 AND 300000)
+----
+10001	10001
+
+query II con1
+SELECT (SELECT COUNT(*) FROM db.test WHERE rowid BETWEEN 1200000 AND 1300000), (SELECT COUNT(*) FROM db.test WHERE rowid + 0 BETWEEN 1200000 AND 1300000)
+----
+5001	5001
+
+query II con1
+SELECT (SELECT COUNT(*) FROM db.test WHERE rowid >= 2400000), (SELECT COUNT(*) FROM db.test WHERE rowid + 0 >= 2400000)
+----
+2880	2880
+
+query II con1
+SELECT (SELECT COUNT(*) FROM db.test WHERE rowid < 100), (SELECT COUNT(*) FROM db.test WHERE rowid + 0 < 100)
+----
+5	5
+
+query II con1
+SELECT (SELECT i FROM db.test WHERE rowid = 1228820), (SELECT i FROM db.test WHERE rowid + 0 = 1228820)
+----
+1228820	1228820
+
+query II con1
+SELECT (SELECT SUM(i) FROM db.test WHERE rowid IN (20, 1228820, 2457580)), (SELECT SUM(i) FROM db.test WHERE rowid + 0 IN (20, 1228820, 2457580))
+----
+3686420	3686420
+
+# the rows inserted afterwards are not in the transaction's snapshot, whatever row ids they got
+query II con1
+SELECT COUNT(*), COUNT(*) FILTER (WHERE rowid = i) FROM db.test
+----
+122880	122880
+
+statement ok con1
+COMMIT
+
+# without the transaction the filters are on the live row ids again
+query II con1
+SELECT (SELECT COUNT(*) FROM db.test WHERE rowid < 100), (SELECT COUNT(*) FROM db.test WHERE rowid + 0 < 100)
+----
+100	100
+
+statement ok
+DETACH db
+
+endloop

@@ -388,7 +388,7 @@ void CollectionScanState::InitializeColumnScans() {
 bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload,
                                                  idx_t vector_offset, idx_t end_row) {
 	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart(),
-	                           row_id_translation != nullptr)) {
+	                           row_id_translation.get())) {
 		return false;
 	}
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);
@@ -560,7 +560,7 @@ bool CollectionScanState::RecheckPreparedRowGroup() {
 		return true;
 	}
 	if (pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), row_group->GetRowStart(),
-	                                   row_id_translation != nullptr)) {
+	                                   row_id_translation.get())) {
 		return true;
 	}
 	// the prepared vector was counted as scanned when it was prepared, it is never decoded

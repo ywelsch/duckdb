@@ -38,18 +38,25 @@ struct RowIdRenumbering {
 //! Translates between the row ids a transaction has seen of a table and the row ids of the row groups it reads now
 class RowIdTranslation {
 public:
-	//! The checkpoints between the two, oldest first
-	explicit RowIdTranslation(vector<shared_ptr<const RowIdRenumbering>> steps);
+	//! The checkpoints between the two, oldest first. The translated row ids of a scan increase if the table never
+	//! hands out a row id twice.
+	RowIdTranslation(vector<shared_ptr<const RowIdRenumbering>> steps, bool increasing);
 
 	//! From the row groups that are read to the row ids the transaction has seen
 	row_t ToPinned(row_t row_id) const;
 	//! Translates the first count row ids of a flat vector in place
 	void ToPinned(Vector &row_ids, idx_t count) const;
+	//! Throws if the translated row ids of consecutive rows of a scan are not increasing although they have to be
+	void VerifyIncreasing(Vector &row_ids, idx_t count) const;
 	//! From the row ids the transaction has seen to those of the row groups that are read
 	row_t FromPinned(row_t row_id) const;
+	//! The range [first, end) of the row ids the transaction has seen of the rows from first_row_id to last_row_id -
+	//! false if that is not known to be one range
+	bool TryGetPinnedRange(idx_t first_row_id, idx_t last_row_id, idx_t &first, idx_t &end) const;
 
 private:
 	vector<shared_ptr<const RowIdRenumbering>> steps;
+	bool increasing;
 };
 
 } // namespace duckdb

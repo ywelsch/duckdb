@@ -273,7 +273,9 @@ shared_ptr<const RowIdTranslation> RowGroupCollection::GetRowIdTranslation(idx_t
 		}
 		steps.push_back(entry->second);
 	}
-	return make_shared_ptr<RowIdTranslation>(std::move(steps));
+	// rows inserted later get higher row ids than all earlier ones where the next row id never moves back
+	const bool increasing = StorageCompatibility::FromDatabase(GetAttached()).CanPersistTrailingRowIdGaps();
+	return make_shared_ptr<RowIdTranslation>(std::move(steps), increasing);
 }
 
 void RowGroupCollection::SetRowGroups(shared_ptr<RowGroupSegmentTree> new_row_groups, bool row_ids_changed,

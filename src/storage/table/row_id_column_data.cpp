@@ -27,8 +27,22 @@ static bool PrunesVectors(const ScanFilter &filter) {
 	return !filter.IsAlwaysTrue() || ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter.filter);
 }
 
-static bool RejectsRowIds(const TableFilter &filter, idx_t start_row_id, idx_t end_row_id) {
-	const auto prune_result = RowGroup::CheckRowIdFilter(filter, start_row_id, end_row_id);
+//! Checks the filter against the row ids of the rows at [start_row_id, end_row_id) of the row groups
+static FilterPropagateResult CheckRowIdRange(optional_ptr<const RowIdTranslation> translation,
+                                             const TableFilter &filter, idx_t start_row_id, idx_t end_row_id) {
+	if (translation) {
+		// the filter is on the row ids the transaction has seen
+		if (end_row_id <= start_row_id ||
+		    !translation->TryGetPinnedRange(start_row_id, end_row_id - 1, start_row_id, end_row_id)) {
+			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		}
+	}
+	return RowGroup::CheckRowIdFilter(filter, start_row_id, end_row_id);
+}
+
+static bool RejectsRowIds(optional_ptr<const RowIdTranslation> translation, const TableFilter &filter,
+                          idx_t start_row_id, idx_t end_row_id) {
+	const auto prune_result = CheckRowIdRange(translation, filter, start_row_id, end_row_id);
 	return prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE ||
 	       prune_result == FilterPropagateResult::FILTER_FALSE_OR_NULL;
 }
@@ -43,19 +57,14 @@ FilterPropagateResult RowIdColumnData::CheckZonemapAt(ColumnScanState &state, co
 	if (!PrunesVectors(filter)) {
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
-	if (GetTranslation(state)) {
-		// the filter is on the translated row ids
-		checked_end =
-		    MinValue<idx_t>(AlignValue<idx_t, STANDARD_VECTOR_SIZE>(row + 1), state.parent->max_row_group_row);
-		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
-	}
 	// the row ids of each vector are known, so look ahead for the first vector with a row id the filter accepts
+	const auto translation = GetTranslation(state);
 	const auto row_group_start = GetRowStart(state);
 	const idx_t scan_end = state.parent->max_row_group_row;
 	idx_t vector_start = row;
 	while (vector_start < scan_end) {
 		const idx_t vector_end = MinValue<idx_t>(AlignValue<idx_t, STANDARD_VECTOR_SIZE>(vector_start + 1), scan_end);
-		if (!RejectsRowIds(filter.filter, row_group_start + vector_start, row_group_start + vector_end)) {
+		if (!RejectsRowIds(translation, filter.filter, row_group_start + vector_start, row_group_start + vector_end)) {
 			break;
 		}
 		vector_start = vector_end;
@@ -109,6 +118,7 @@ idx_t RowIdColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t c
 	if (auto translation = GetTranslation(state)) {
 		result.Flatten();
 		translation->ToPinned(result, count);
+		translation->VerifyIncreasing(result, count);
 	}
 	state.offset_in_column += count;
 	return count;
@@ -125,9 +135,7 @@ void RowIdColumnData::Filter(TransactionData transaction, idx_t vector_index, Co
 	const auto rowid_start = current_row;
 	const auto rowid_end = current_row + max_count;
 	const auto translation = GetTranslation(state);
-	// a filter on translated row ids cannot be checked against the range of the positions
-	const auto prune_result = translation ? FilterPropagateResult::NO_PRUNING_POSSIBLE
-	                                      : RowGroup::CheckRowIdFilter(filter, rowid_start, rowid_end);
+	const auto prune_result = CheckRowIdRange(translation, filter, rowid_start, rowid_end);
 	if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
 		// We can just break out of the loop here.
 		count = 0;
