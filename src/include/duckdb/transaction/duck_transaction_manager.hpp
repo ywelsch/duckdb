@@ -88,6 +88,8 @@ public:
 	unique_ptr<StorageLockKey> TryGetVacuumLock();
 	//! Whether a transaction that inserts has to exclude vacuuming checkpoints
 	bool InsertRequiresVacuumLock();
+	//! Whether an active snapshot that does not see the last commit keeps a checkpoint from vacuuming at all
+	bool OlderSnapshotPreventsVacuum();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)
 	DUCKDB_API idx_t GetCatalogVersion(Transaction &transaction);

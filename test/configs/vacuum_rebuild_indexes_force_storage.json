@@ -33,6 +33,13 @@
       ]
     },
     {
+      "reason": "Tests check that a checkpoint vacuums next to an open snapshot, which it does not while vacuum_rebuild_indexes is set.",
+      "paths": [
+        "test/sql/storage/vacuum_checkpoint_open_snapshot.test_slow",
+        "test/sql/storage/vacuum_checkpoint_open_snapshot_storage_versions.test_slow"
+      ]
+    },
+    {
       "reason": "Test expects an out-of-memory error from a specific persistent index loading pattern.",
       "paths": [
         "test/sql/storage/constraints/foreignkey/foreign_key_persistent_memory_limit.test"

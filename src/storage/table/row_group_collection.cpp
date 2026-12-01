@@ -1614,6 +1614,12 @@ void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkp
 	auto num_row_groups = checkpoint_state.SegmentCount();
 	state.row_group_counts.reserve(num_row_groups);
 
+	// row groups that an active snapshot sees differently from the checkpoint keep their version info
+	auto &transaction_manager = DuckTransactionManager::Get(attached);
+	auto lowest_visibility_bound =
+	    VisibilityBound::Min(transaction_manager.LowestVisibilityBound(), options.visibility_bound);
+	lowest_visibility_bound = VisibilityBound::Min(lowest_visibility_bound, VisibilityBound::AllCommitted());
+
 	bool legacy_vacuum_with_stable_row_ids =
 	    !checkpoint_state.writer.CanPersistRowIdGaps() && !state.can_change_row_ids;
 	// RowIdsChanged condition: legacy storage cannot persist rowid gaps. If we are allowed to change rowids,
@@ -1628,13 +1634,15 @@ void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkp
 		}
 		auto &row_group = entry.GetNode();
 		auto row_group_num_rows = row_group.GetCommittedRowCount();
+		// vacuuming drops the version info: only possible if every active snapshot sees the committed state
+		bool keep_versions = row_group.HasVersionsFrom(lowest_visibility_bound);
 		if (legacy_vacuum_with_stable_row_ids) {
 			// In this legacy path, empty row groups in the middle must be kept because they would create a rowid gap
 			// that cannot be persisted or densely rewritten. Keep the committed counts so the pass below can
 			// still remove trailing deleted row groups.
-			committed_counts.emplace_back(row_group_num_rows);
+			committed_counts.emplace_back(keep_versions ? row_group.count.load() : row_group_num_rows);
 		}
-		if (row_group_num_rows == 0) {
+		if (row_group_num_rows == 0 && !keep_versions) {
 			if (!checkpoint_state.writer.CanPersistRowIdGaps()) {
 				// Older storage versions cannot represent rowid gaps. Dropping a row group in the middle of the
 				// table therefore requires dense rowid rewriting.
@@ -1667,6 +1675,10 @@ void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkp
 		if (rowid_gap_seen) {
 			// checkpointing will later re-number rowids densely.
 			checkpoint_state.writer.SetRowIdsChanged();
+		}
+		if (keep_versions) {
+			state.row_group_counts.emplace_back();
+			continue;
 		}
 		state.row_group_counts.push_back(row_group_num_rows);
 	}

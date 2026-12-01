@@ -38,7 +38,7 @@ void InMemoryCheckpointer::CreateCheckpoint() {
 			commit_lock = storage_manager.GetCommitLock();
 		}
 		if (options.type != CheckpointType::CONCURRENT_CHECKPOINT &&
-		    transaction_manager.GetLastCommit() >= transaction_manager.LowestVisibilityBound()) {
+		    transaction_manager.OlderSnapshotPreventsVacuum()) {
 			// an active snapshot still needs state a vacuuming checkpoint would vacuum away
 			if (options.type == CheckpointType::VACUUM_ONLY) {
 				return;

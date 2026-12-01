@@ -1,0 +1,94 @@
+# name: test/sql/storage/vacuum_checkpoint_open_snapshot_storage_versions.test_slow
+# description: A checkpoint next to an open snapshot in memory, and on storage where inserts keep the vacuum lock
+# group: [storage]
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+foreach version memory v1.0.0
+
+onlyif version=memory
+statement ok
+ATTACH ':memory:' AS db
+
+skipif version=memory
+statement ok
+ATTACH '{TEST_DIR}/vacuum_checkpoint_open_snapshot_{version}.db' AS db (STORAGE_VERSION '{version}')
+
+# nine row groups, the last one is half full
+statement ok
+CREATE TABLE db.test AS SELECT range AS i FROM range(1044480);
+
+statement ok
+CHECKPOINT db
+
+# the first two row groups lose all rows, the others keep one row in a hundred
+statement ok
+DELETE FROM db.test WHERE i < 245760 OR i % 100 <> 0
+
+# a new row group that the snapshot sees half of
+statement ok
+INSERT INTO db.test SELECT 1500000 + range FROM range(5000);
+
+statement ok con2
+BEGIN TRANSACTION
+
+query II con2
+SELECT COUNT(*), SUM(i) FROM db.test
+----
+12987	12664911200
+
+statement ok
+INSERT INTO db.test SELECT 2000000 + range FROM range(5000);
+
+statement ok
+CHECKPOINT db
+
+# in memory: two row groups dropped, seven merged into one, the new one kept as it is
+onlyif version=memory
+query I
+SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.test')
+----
+2
+
+# where inserts keep the vacuum lock, a checkpoint next to a snapshot that does not see the last commit vacuums nothing
+skipif version=memory
+query I
+SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.test')
+----
+10
+
+query II con2
+SELECT COUNT(*), SUM(i) FROM db.test
+----
+12987	12664911200
+
+query III
+SELECT COUNT(*), SUM(i), COUNT(*) = COUNT(DISTINCT rowid) FROM db.test
+----
+17987	22677408700	true
+
+statement ok con2
+COMMIT
+
+# without the snapshot the next checkpoint vacuums everything
+statement ok
+DELETE FROM db.test WHERE i = 2000000
+
+statement ok
+CHECKPOINT db
+
+query I
+SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.test')
+----
+1
+
+query III
+SELECT COUNT(*), SUM(i), COUNT(*) = COUNT(DISTINCT rowid) FROM db.test
+----
+17986	22675408700	true
+
+statement ok
+DETACH db
+
+endloop

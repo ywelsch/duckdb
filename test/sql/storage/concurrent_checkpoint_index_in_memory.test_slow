@@ -16,6 +16,9 @@ statement ok
 INSERT INTO test SELECT i, 'str' || i FROM range(50000) t(i);
 
 statement ok
+CREATE TABLE vacuum_lock_holder AS SELECT 42 AS i;
+
+statement ok
 CHECKPOINT
 
 # the timing table lives in a database the checkpoint does not write
@@ -31,16 +34,14 @@ SET debug_checkpoint_scan_sleep_ms=8000
 
 concurrentloop threadid 0 5
 
-# thread 4 is a reader that needs the state from before the insert below, so that this is a concurrent checkpoint
+# thread 4 holds the vacuum lock with a delete that is not committed, so that this is a concurrent checkpoint
 onlyif threadid=4
 statement ok
 BEGIN TRANSACTION
 
 onlyif threadid=4
-query I
-SELECT COUNT(*) FROM test
-----
-50000
+statement ok
+DELETE FROM vacuum_lock_holder
 
 sleep 1000 millisecond
 

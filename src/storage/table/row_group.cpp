@@ -1574,6 +1574,15 @@ idx_t RowGroup::GetCommittedRowCount() {
 	return vinfo->GetRowCount(options, count);
 }
 
+bool RowGroup::HasVersionsFrom(VisibilityBound bound) {
+	if (HasUnloadedDeletes()) {
+		// deletes that were never loaded were checkpointed before any active transaction started
+		return false;
+	}
+	auto vinfo = GetVersionInfo();
+	return vinfo && vinfo->HasVersionsFrom(bound, count);
+}
+
 idx_t RowGroup::GetVisibleRowCount(TransactionData transaction) {
 	return GetVisibleRowCount(transaction, 0, count);
 }

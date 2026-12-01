@@ -319,7 +319,7 @@ void DuckTransactionManager::Checkpoint(ClientContext &context, bool force) {
 		}
 	}
 	CheckpointOptions options;
-	if (GetLastCommit() >= LowestVisibilityBound()) {
+	if (OlderSnapshotPreventsVacuum()) {
 		// we cannot do a full checkpoint if any transaction needs to read old data
 		options.type = CheckpointType::CONCURRENT_CHECKPOINT;
 	}
@@ -353,6 +353,14 @@ bool DuckTransactionManager::InsertRequiresVacuumLock() {
 		return true;
 	}
 	return !StorageCompatibility::FromDatabase(db).CanPersistTrailingRowIdGaps();
+}
+
+bool DuckTransactionManager::OlderSnapshotPreventsVacuum() {
+	if (GetLastCommit() < LowestVisibilityBound()) {
+		return false;
+	}
+	// where inserts run alongside a vacuuming checkpoint, it leaves out the row groups such a snapshot still needs
+	return InsertRequiresVacuumLock();
 }
 
 transaction_t DuckTransactionManager::GetCommitTimestamp() {

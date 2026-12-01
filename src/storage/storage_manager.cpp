@@ -473,8 +473,7 @@ bool StorageManager::WALStartCheckpoint(MetaBlockPointer meta_block, CheckpointO
 	// otherwise be bounded below commits whose WAL this checkpoint deletes
 	auto &transaction_manager = DuckTransactionManager::Get(db);
 	transaction_manager.WaitForDurability();
-	if (options.type == CheckpointType::FULL_CHECKPOINT &&
-	    transaction_manager.GetLastCommit() >= transaction_manager.LowestVisibilityBound()) {
+	if (options.type == CheckpointType::FULL_CHECKPOINT && transaction_manager.OlderSnapshotPreventsVacuum()) {
 		// an active bounded snapshot still needs state a full checkpoint would vacuum away
 		options.type = CheckpointType::CONCURRENT_CHECKPOINT;
 	}
