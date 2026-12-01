@@ -1,6 +1,5 @@
 #include "duckdb/storage/table/statement_row_groups.hpp"
 
-#include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
 
@@ -52,9 +51,7 @@ ReaderRowGroups StatementRowGroups::ReadInternal(optional_ptr<DuckTransaction> t
 	ReaderRowGroups result;
 	auto entry = read_tables.find(*collection);
 	if (entry == read_tables.end()) {
-		// only merged rows get new row ids where gaps between row ids can be stored: there they can be translated
-		const bool pin = keep && names_row_ids && transaction &&
-		                 StorageCompatibility::FromDatabase(collection->GetAttached()).CanPersistRowIdGaps();
+		const bool pin = keep && names_row_ids && transaction;
 		// the pin is taken together with the first read, so that it is for the row ids the statement sees
 		result = pin ? transaction->PinRowIds(collection) : collection->GetLiveRowGroups();
 		if (keep) {

@@ -1,0 +1,164 @@
+# name: test/sql/storage/vacuum_checkpoint_transaction_row_ids_dense.test_slow
+# description: A transaction keeps the row ids it has seen on storage where a checkpoint numbers the rows without gaps
+# group: [storage]
+
+statement ok
+SET checkpoint_threshold='1TB'
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+foreach version v1.0.0 v1.5.0
+
+# the primary key index is rebuilt when the row ids change
+statement ok
+ATTACH '{TEST_DIR}/vacuum_checkpoint_transaction_row_ids_dense_{version}.db' AS db (STORAGE_VERSION '{version}', vacuum_rebuild_indexes 1000000)
+
+statement ok
+CREATE TABLE db.test (i BIGINT, s VARCHAR);
+
+statement ok
+CREATE TABLE db.keyed (i BIGINT PRIMARY KEY, s VARCHAR);
+
+# five row groups each
+statement ok
+INSERT INTO db.test SELECT i, 'row_' || i FROM range(614400) t(i);
+
+statement ok
+INSERT INTO db.keyed SELECT i, 'row_' || i FROM range(614400) t(i);
+
+statement ok
+CHECKPOINT db
+
+# the first row group loses all rows, the next two keep a tenth of their rows, the last two keep them all
+statement ok
+DELETE FROM db.test WHERE i < 122880 OR (i < 368640 AND i % 10 <> 0)
+
+statement ok
+DELETE FROM db.keyed WHERE i < 122880 OR (i < 368640 AND i % 10 <> 0)
+
+# the transaction starts after the last commit: the checkpoint vacuums next to it
+statement ok con1
+BEGIN
+
+statement ok con1
+CREATE TEMP TABLE seen AS SELECT i, rowid AS r FROM db.test
+
+statement ok con1
+CREATE TEMP TABLE seen_keyed AS SELECT i, rowid AS r FROM db.keyed
+
+query II con1
+SELECT (SELECT r FROM seen WHERE i = 300000), (SELECT r FROM seen_keyed WHERE i = 500000)
+----
+300000	500000
+
+statement ok con2
+CHECKPOINT db
+
+# one row group dropped, two merged into one, two moved down as they are
+query II con2
+SELECT (SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.test')), (SELECT COUNT(DISTINCT row_group_id) FROM pragma_storage_info('db.keyed'))
+----
+3	3
+
+# another transaction sees the new row ids, of a merged row and of rows that only moved
+query IIII con2
+SELECT (SELECT rowid FROM db.test WHERE i = 300000), (SELECT rowid FROM db.test WHERE i = 400000), (SELECT rowid FROM db.keyed WHERE i = 300000), (SELECT rowid FROM db.keyed WHERE i = 500000)
+----
+17712	55936	17712	155936
+
+# the transaction still sees every row at the row id it has seen
+query II con1
+SELECT COUNT(*), COUNT(*) FILTER (WHERE t.rowid = s.r) FROM db.test t JOIN seen s USING (i)
+----
+270336	270336
+
+query II con1
+SELECT COUNT(*), COUNT(*) FILTER (WHERE t.rowid = s.r) FROM db.keyed t JOIN seen_keyed s USING (i)
+----
+270336	270336
+
+# also when it asks for rows by those row ids
+query III con1
+SELECT rowid, i, s FROM db.test WHERE rowid IN (300000, 400000) ORDER BY i
+----
+300000	300000	row_300000
+400000	400000	row_400000
+
+# none of the row ids that other transactions see now name a row of the transaction that had another row id
+query I con1
+SELECT COUNT(*) FROM db.test WHERE rowid IN (17712, 55936)
+----
+0
+
+# and through the primary key index, which was rebuilt with the new row ids
+query II con1
+EXPLAIN ANALYZE SELECT rowid, i, s FROM db.keyed WHERE i = 500000
+----
+analyzed_plan	<REGEX>:.*Index Scan.*
+
+query III con1
+SELECT rowid, i, s FROM db.keyed WHERE i = 500000
+----
+500000	500000	row_500000
+
+# a delete and an update by row ids from before the checkpoint reach the right rows
+statement ok con1
+DELETE FROM db.test WHERE rowid = 400000
+
+statement ok con1
+UPDATE db.test SET s = 'updated' WHERE rowid = 300010
+
+query III con1
+SELECT rowid, i, s FROM db.test WHERE i IN (300010, 400000, 400010) ORDER BY i
+----
+300010	300010	updated
+400010	400010	row_400010
+
+# a key that the transaction deleted can be inserted again
+statement ok con1
+DELETE FROM db.keyed WHERE rowid = 500000
+
+statement ok con1
+INSERT INTO db.keyed VALUES (500000, 'again')
+
+statement ok con1
+COMMIT
+
+statement ok con1
+DROP TABLE seen
+
+statement ok con1
+DROP TABLE seen_keyed
+
+query IIII
+SELECT (SELECT COUNT(*) FROM db.test WHERE i = 400000), (SELECT s FROM db.test WHERE i = 300010), (SELECT s FROM db.keyed WHERE i = 500000), (SELECT rowid FROM db.test WHERE i = 400010)
+----
+0	updated	again	55946
+
+# WAL replay of the delete, the update and the reinserted key
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/vacuum_checkpoint_transaction_row_ids_dense_{version}.db' AS db (vacuum_rebuild_indexes 1000000)
+
+query IIII
+SELECT (SELECT COUNT(*) FROM db.test WHERE i = 400000), (SELECT s FROM db.test WHERE i = 300010), (SELECT s FROM db.keyed WHERE i = 500000), (SELECT rowid FROM db.test WHERE i = 400010)
+----
+0	updated	again	55946
+
+query III
+SELECT COUNT(*), SUM(i), COUNT(*) = COUNT(DISTINCT rowid) FROM db.test
+----
+270335	126835107200	true
+
+query III
+SELECT COUNT(*), SUM(i), COUNT(*) = COUNT(DISTINCT rowid) FROM db.keyed
+----
+270336	126835507200	true
+
+statement ok
+DETACH db
+
+endloop

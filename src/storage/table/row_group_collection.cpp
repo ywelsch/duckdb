@@ -1999,10 +1999,9 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		    MinValue<idx_t>(checkpointed_row_group_count, snapshot.row_group_count.GetIndex());
 	}
 	CollectionCheckpointState checkpoint_state(*this, writer, global_stats, *row_groups, checkpointed_row_group_count);
-	if (writer.CanPersistRowIdGaps()) {
-		// only merged rows get new row ids on this storage: record where they go
-		checkpoint_state.renumbering = make_shared_ptr<RowIdRenumbering>();
-	}
+	// records where the rows go: the merged ones, and all of them where row ids cannot have gaps
+	checkpoint_state.renumbering = make_shared_ptr<RowIdRenumbering>();
+	checkpoint_state.renumbering->dense = !writer.CanPersistRowIdGaps();
 
 	auto &vacuum_state = checkpoint_state.vacuum_state;
 	InitializeVacuumState(checkpoint_state, vacuum_state);
@@ -2129,6 +2128,7 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 			row_start = base_row_id + new_total_rows;
 			// If rowids must remain stable, dense old-storage output must not move this surviving row group.
 			D_ASSERT(vacuum_state.can_change_row_ids || row_start == source_row_start);
+			checkpoint_state.renumbering->AddShift(row_start, source_row_start, existing_row_group.count);
 		}
 		if (!row_group_writer) {
 			// row group was not checkpointed - this can happen if compressing is disabled for in-memory tables
@@ -2380,6 +2380,18 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 				throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
 				                        info->GetTableName());
 			}
+		}
+		idx_t shifted_rows = 0;
+		for (auto &shift : checkpoint_state.renumbering->shifts) {
+			if (shift.new_start != shift.merged_start && !writer.RowIdsChanged()) {
+				throw InternalException("A checkpoint moved rows of table %s without recording that row ids changed",
+				                        info->GetTableName());
+			}
+			shifted_rows += shift.count;
+		}
+		if (checkpoint_state.renumbering->dense && shifted_rows != new_total_rows) {
+			throw InternalException("A checkpoint of table %s recorded where %d of %d rows went", info->GetTableName(),
+			                        shifted_rows, new_total_rows);
 		}
 		std::sort(runs.begin(), runs.end(), [](const RowIdRenumbering::Run &left, const RowIdRenumbering::Run &right) {
 			return left.new_start < right.new_start;

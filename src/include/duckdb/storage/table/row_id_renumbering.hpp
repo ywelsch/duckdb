@@ -15,7 +15,8 @@
 namespace duckdb {
 class Vector;
 
-//! Where a checkpoint that merged row groups moved their rows. The row ids of all other rows stay as they are.
+//! Where a checkpoint that merged row groups moved their rows. The row ids of all other rows stay as they are,
+//! unless the storage cannot have gaps between row ids: there the checkpoint then moves the row groups together.
 struct RowIdRenumbering {
 	//! The rows that a merge kept of one row group
 	struct Source {
@@ -55,8 +56,21 @@ struct RowIdRenumbering {
 		//! Whether the merge gave any row a new row id
 		bool MovedRows() const;
 	};
+	//! Rows that the checkpoint moved as a whole after the merges, to number the rows without gaps
+	struct Shift {
+		idx_t new_start;
+		//! The row id of the first of the rows after the merges
+		idx_t merged_start;
+		idx_t count;
+	};
 	//! Sorted by new_start, which is also the order of the old row ids
 	vector<Run> runs;
+	//! Set where row ids cannot have gaps: shifts then holds all rows the checkpoint wrote, sorted by new_start
+	bool dense = false;
+	vector<Shift> shifts;
+
+	//! Records that the checkpoint wrote rows with the row ids new_start, new_start + 1, ...
+	void AddShift(idx_t new_start, idx_t merged_start, idx_t count);
 
 	//! The row id a row had before the checkpoint
 	row_t ToOld(row_t new_id) const;
@@ -66,6 +80,11 @@ struct RowIdRenumbering {
 	bool TryToNew(row_t old_id, row_t &new_id) const;
 	//! Checks the record of a merge against the list of the old row ids it was built from
 	void Verify() const;
+
+	//! As ToOld and TryToNew, for the row ids the rows have after the merges and before they are moved together
+	row_t MergedToOld(row_t merged_id) const;
+	void MergedToOld(idx_t first_merged_id, idx_t count, row_t *old_ids) const;
+	bool TryToMerged(row_t old_id, row_t &merged_id) const;
 };
 
 //! Translates between the row ids a transaction has seen of a table and the row ids of the row groups it reads now
