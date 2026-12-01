@@ -146,9 +146,17 @@ void RowIdColumnData::Filter(TransactionData transaction, idx_t vector_index, Co
 	// Create sequence for row ids
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = FlatVector::ScatterWriter<row_t>(result);
-	for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
-		auto row_id = UnsafeNumericCast<int64_t>(current_row + sel.get_index(sel_idx));
-		result_data[sel.get_index(sel_idx)] = translation ? translation->ToPinned(row_id) : row_id;
+	if (translation) {
+		// the row ids the transaction has seen of the rows of the vector, which are consecutive in the row group
+		row_t translated[STANDARD_VECTOR_SIZE];
+		translation->ToPinned(current_row, max_count, translated);
+		for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
+			result_data[sel.get_index(sel_idx)] = translated[sel.get_index(sel_idx)];
+		}
+	} else {
+		for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
+			result_data[sel.get_index(sel_idx)] = UnsafeNumericCast<int64_t>(current_row + sel.get_index(sel_idx));
+		}
 	}
 	// the writes above scatter into positions sel[0..count) which can be anywhere in [0, max_count),
 	// so the vector's logical size must cover the full max_count - using `count` would leave any
@@ -169,10 +177,18 @@ void RowIdColumnData::Select(TransactionData transaction, idx_t vector_index, Co
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = FlatVector::Writer<row_t>(result, count);
 	auto row_start = GetRowStart(state);
-	const auto translation = GetTranslation(state);
-	for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
-		auto row_id = UnsafeNumericCast<row_t>(row_start + state.offset_in_column + sel.get_index(sel_idx));
-		result_data.WriteValue(translation ? translation->ToPinned(row_id) : row_id);
+	if (auto translation = GetTranslation(state)) {
+		// the row ids the transaction has seen of the rows of the vector, which are consecutive in the row group
+		row_t translated[STANDARD_VECTOR_SIZE];
+		translation->ToPinned(row_start + state.offset_in_column, GetVectorCount(vector_index), translated);
+		for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
+			result_data.WriteValue(translated[sel.get_index(sel_idx)]);
+		}
+	} else {
+		for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
+			result_data.WriteValue(
+			    UnsafeNumericCast<row_t>(row_start + state.offset_in_column + sel.get_index(sel_idx)));
+		}
 	}
 	state.offset_in_column += GetVectorCount(vector_index);
 }

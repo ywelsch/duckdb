@@ -231,7 +231,10 @@ void RowIdTranslation::ToPinned(Vector &row_ids, idx_t count) const {
 
 void RowIdTranslation::ToPinned(idx_t first_row_id, idx_t count, Vector &row_ids) const {
 	D_ASSERT(row_ids.GetVectorType() == VectorType::FLAT_VECTOR);
-	auto data = FlatVector::GetDataMutable<row_t>(row_ids);
+	ToPinned(first_row_id, count, FlatVector::GetDataMutable<row_t>(row_ids));
+}
+
+void RowIdTranslation::ToPinned(idx_t first_row_id, idx_t count, row_t *data) const {
 	// the newest checkpoint sees consecutive row ids, the ones before it whatever that one yields
 	steps.back()->ToOld(first_row_id, count, data);
 	for (idx_t i = steps.size() - 1; i > 0; i--) {

@@ -81,6 +81,7 @@ public:
 	void ToPinned(Vector &row_ids, idx_t count) const;
 	//! Fills a flat vector with the translated row ids first_row_id, first_row_id + 1, ...
 	void ToPinned(idx_t first_row_id, idx_t count, Vector &row_ids) const;
+	void ToPinned(idx_t first_row_id, idx_t count, row_t *row_ids) const;
 	//! Throws if the translated row ids of consecutive rows of a scan are not increasing although they have to be
 	void VerifyIncreasing(Vector &row_ids, idx_t count) const;
 	//! From the row ids the transaction has seen to those of the row groups that are read
