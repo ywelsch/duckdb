@@ -111,6 +111,8 @@ struct StatementProperties {
 	idx_t parameter_count;
 	//! Whether or not the statement ALWAYS requires a rebind
 	bool always_require_rebind;
+	//! Whether the statement names the rowid of a table
+	bool names_row_ids = false;
 
 	bool IsReadOnly() const {
 		return modified_databases.empty();

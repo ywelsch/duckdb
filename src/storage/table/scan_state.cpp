@@ -387,7 +387,8 @@ void CollectionScanState::InitializeColumnScans() {
 
 bool CollectionScanState::InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload,
                                                  idx_t vector_offset, idx_t end_row) {
-	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart())) {
+	if (!payload->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), node.GetRowStart(),
+	                           row_id_translation != nullptr)) {
 		return false;
 	}
 	D_ASSERT(prepared_vector.prepare_state == VectorPrepareState::NONE);
@@ -411,6 +412,7 @@ RowGroupScanAssignment CollectionScanState::GetAssignment() const {
 	RowGroupScanAssignment result;
 	result.context = context;
 	result.row_groups = row_groups;
+	result.row_id_translation = row_id_translation;
 	result.row_group = row_group;
 	result.pinned_row_group = pinned_row_group;
 	result.vector_index = vector_index;
@@ -435,6 +437,7 @@ bool CollectionScanState::SetAssignment(const RowGroupScanAssignment &assignment
 		Initialize(*assignment.context, assignment.pinned_row_group->GetCollection().GetTypes());
 	}
 	AssignSharedPointer(row_groups, assignment.row_groups);
+	AssignSharedPointer(row_id_translation, assignment.row_id_translation);
 	auto node = assignment.row_group;
 	max_row = node->GetRowStart() + assignment.max_row_group_row;
 	if (!InitializeRowGroupScan(*node, assignment.pinned_row_group, assignment.vector_index,
@@ -556,8 +559,8 @@ bool CollectionScanState::RecheckPreparedRowGroup() {
 	if (!row_group || prepared_vector.prepare_state == VectorPrepareState::NONE) {
 		return true;
 	}
-	if (pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(),
-	                                   row_group->GetRowStart())) {
+	if (pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(), row_group->GetRowStart(),
+	                                   row_id_translation != nullptr)) {
 		return true;
 	}
 	// the prepared vector was counted as scanned when it was prepared, it is never decoded

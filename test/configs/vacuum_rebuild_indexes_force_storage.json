@@ -36,7 +36,8 @@
       "reason": "Tests check that a checkpoint vacuums next to an open snapshot, which it does not while vacuum_rebuild_indexes is set.",
       "paths": [
         "test/sql/storage/vacuum_checkpoint_open_snapshot.test_slow",
-        "test/sql/storage/vacuum_checkpoint_open_snapshot_storage_versions.test_slow"
+        "test/sql/storage/vacuum_checkpoint_open_snapshot_storage_versions.test_slow",
+        "test/sql/storage/vacuum_checkpoint_transaction_row_ids_merges.test_slow"
       ]
     },
     {

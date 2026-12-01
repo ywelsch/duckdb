@@ -27,6 +27,7 @@
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/row_group_collection.hpp"
 
 namespace duckdb {
 
@@ -50,6 +51,33 @@ SnapshotView DuckTransaction::GetSnapshotView() const {
 }
 
 DuckTransaction::~DuckTransaction() {
+	for (auto &pin : row_id_pins) {
+		pin.second.first->UnpinRowIds(pin.second.second);
+	}
+}
+
+ReaderRowGroups DuckTransaction::PinRowIds(const shared_ptr<RowGroupCollection> &collection) {
+	lock_guard<mutex> guard(row_id_pin_lock);
+	if (row_id_pins.find(*collection) != row_id_pins.end()) {
+		return collection->GetLiveRowGroups();
+	}
+	// pinned together with reading the row groups: a checkpoint is either before both or after both
+	auto result = collection->PinRowIds();
+	row_id_pins.emplace(*collection, make_pair(collection, result.row_id_version));
+	has_row_id_pins = true;
+	return result;
+}
+
+optional_idx DuckTransaction::GetRowIdPin(RowGroupCollection &collection) {
+	if (!has_row_id_pins) {
+		return optional_idx();
+	}
+	lock_guard<mutex> guard(row_id_pin_lock);
+	auto entry = row_id_pins.find(collection);
+	if (entry == row_id_pins.end()) {
+		return optional_idx();
+	}
+	return entry->second.second;
 }
 
 DuckTransaction &DuckTransaction::Get(ClientContext &context, AttachedDatabase &db) {

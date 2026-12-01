@@ -716,7 +716,8 @@ FilterPropagateResult RowGroup::CheckRowIdFilter(const TableFilter &filter, idx_
 	return expr_filter.CheckStatistics(rowid_stats);
 }
 
-bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start) {
+bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start,
+                            bool translates_row_ids) {
 	const auto table_filters = filters.GetTableFilters();
 	const auto column_ids = filters.GetColumnIds();
 	if (table_filters && column_ids) {
@@ -730,11 +731,11 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 					throw InternalException("Multi-column filter column index out of range");
 				}
 				const auto &storage_index = (*column_ids)[column_index.GetIndex()];
-				if (storage_index.IsRowIdColumn()) {
+				if (storage_index.IsRowIdColumn() && !translates_row_ids) {
 					input_stats.push_back(CreateRowIdStats(row_start, row_start + count));
 					continue;
 				}
-				if (storage_index.IsRowNumberColumn()) {
+				if (storage_index.IsRowIdColumn() || storage_index.IsRowNumberColumn()) {
 					supported = false;
 					break;
 				}
@@ -766,7 +767,10 @@ bool RowGroup::CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo 
 		const auto &base_column_index = entry.table_column_index;
 
 		FilterPropagateResult prune_result;
-		if (base_column_index.IsRowIdColumn()) {
+		if (base_column_index.IsRowIdColumn() && translates_row_ids) {
+			// the filter is on the translated row ids: the rowid column evaluates it row by row
+			prune_result = FilterPropagateResult::NO_PRUNING_POSSIBLE;
+		} else if (base_column_index.IsRowIdColumn()) {
 			// the row ids in this row group span exactly [row_start, row_start + count)
 			prune_result = CheckRowIdFilter(filter, row_start, row_start + count);
 		} else {

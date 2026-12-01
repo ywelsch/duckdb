@@ -96,8 +96,12 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	auto &g_state = input.global_state.Cast<DeleteGlobalState>();
 	auto &l_state = input.local_state.Cast<DeleteLocalState>();
 
-	auto &row_ids = chunk.data[row_id_index];
-	row_ids.Flatten();
+	auto &scanned_row_ids = chunk.data[row_id_index];
+	scanned_row_ids.Flatten();
+	// the scan gave the row ids the transaction has seen, the storage is addressed by the live ones
+	Vector live_row_ids(LogicalType::ROW_TYPE);
+	const bool translated = table.LiveRowIds(context.client, scanned_row_ids, chunk.size(), live_row_ids);
+	auto &row_ids = translated ? live_row_ids : scanned_row_ids;
 
 	// Fast path: no RETURNING and no unique indexes
 	if (!return_chunk && !g_state.has_unique_indexes) {
@@ -209,7 +213,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 	// Add virtual columns (e.g., rowid) after table columns
 	for (idx_t i = table.ColumnCount(); i < l_state.delete_chunk.ColumnCount(); i++) {
-		l_state.delete_chunk.data[i].Reference(fetch_by_row_id ? delete_row_ids : row_ids);
+		l_state.delete_chunk.data[i].Reference(fetch_by_row_id ? delete_row_ids : scanned_row_ids);
 	}
 
 	// Slice down to the claimed rows (RETURNING only); fetched rows are already limited to them

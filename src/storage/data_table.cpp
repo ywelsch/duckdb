@@ -286,7 +286,7 @@ void DataTable::InitializeScan(ClientContext &context, DuckTransaction &transact
                                const vector<StorageIndex> &column_ids, optional_ptr<TableFilterSet> table_filters) {
 	auto &local_storage = LocalStorage::Get(transaction);
 	state.Initialize(column_ids, context, table_filters);
-	auto reader_row_groups = StatementRowGroups::Read(context, row_groups);
+	auto reader_row_groups = StatementRowGroups::Read(context, transaction, row_groups);
 	row_groups->InitializeScan(context, state.table_state, column_ids, table_filters, reader_row_groups);
 	local_storage.InitializeScan(context, *this, state.local_state, table_filters);
 }
@@ -328,13 +328,35 @@ idx_t DataTable::MaxThreads(ClientContext &context) const {
 }
 
 bool DataTable::ReadsLiveRowGroups(ClientContext &context) {
-	return !StatementRowGroups::Read(context, row_groups).stale;
+	return !StatementRowGroups::Read(context, DuckTransaction::Get(context, db), row_groups).stale;
+}
+
+shared_ptr<const RowIdTranslation> DataTable::GetRowIdTranslation(ClientContext &context) {
+	return StatementRowGroups::Read(context, DuckTransaction::Get(context, db), row_groups).row_id_translation;
+}
+
+bool DataTable::LiveRowIds(ClientContext &context, Vector &row_ids, idx_t count, Vector &result) {
+	if (!DuckTransaction::Get(context, db).GetRowIdPin(*row_groups).IsValid()) {
+		return false;
+	}
+	auto translation = GetRowIdTranslation(context);
+	if (!translation) {
+		return false;
+	}
+	auto ids = row_ids.Values<row_t>();
+	auto live_ids = FlatVector::Writer<row_t>(result, count);
+	for (idx_t i = 0; i < count; i++) {
+		auto row_id = ids[i].GetValue();
+		// the rows the transaction inserted itself are not in the row groups
+		live_ids.WriteValue(row_id >= MAX_ROW_ID ? row_id : translation->FromPinned(row_id));
+	}
+	return true;
 }
 
 void DataTable::InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
                                        const vector<ColumnIndex> &column_indexes) {
 	auto &local_storage = LocalStorage::Get(context, db);
-	auto reader_row_groups = StatementRowGroups::Read(context, row_groups);
+	auto reader_row_groups = StatementRowGroups::Read(context, DuckTransaction::Get(context, db), row_groups);
 	row_groups->InitializeParallelScan(state.scan_state, reader_row_groups);
 
 	local_storage.InitializeParallelScan(*this, state.local_state);

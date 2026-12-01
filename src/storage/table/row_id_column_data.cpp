@@ -3,6 +3,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/row_id_renumbering.hpp"
 
 namespace duckdb {
 
@@ -14,6 +15,11 @@ RowIdColumnData::RowIdColumnData(BlockManager &block_manager, DataTableInfo &inf
 
 idx_t RowIdColumnData::GetRowStart(ColumnScanState &state) {
 	return state.parent->GetRowGroup()->GetRowStart();
+}
+
+//! Set if the scan emits the row ids the transaction has seen: they are not the positions in the row group then
+static optional_ptr<const RowIdTranslation> GetTranslation(ColumnScanState &state) {
+	return state.parent->row_id_translation.get();
 }
 
 //! Optional filters are not executed, but the row ids they reject still let the scan skip vectors
@@ -35,6 +41,12 @@ FilterPropagateResult RowIdColumnData::CheckZonemap(ColumnScanState &state, cons
 FilterPropagateResult RowIdColumnData::CheckZonemapAt(ColumnScanState &state, const ScanFilter &filter, idx_t row,
                                                       optional_idx &checked_end) {
 	if (!PrunesVectors(filter)) {
+		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
+	}
+	if (GetTranslation(state)) {
+		// the filter is on the translated row ids
+		checked_end =
+		    MinValue<idx_t>(AlignValue<idx_t, STANDARD_VECTOR_SIZE>(row + 1), state.parent->max_row_group_row);
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	}
 	// the row ids of each vector are known, so look ahead for the first vector with a row id the filter accepts
@@ -94,6 +106,10 @@ idx_t RowIdColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_t c
 		throw InternalException("RowIdColumnData result_offset must be 0");
 	}
 	ScanCommittedRange(row_start, state.offset_in_column, count, result);
+	if (auto translation = GetTranslation(state)) {
+		result.Flatten();
+		translation->ToPinned(result, count);
+	}
 	state.offset_in_column += count;
 	return count;
 }
@@ -108,7 +124,10 @@ void RowIdColumnData::Filter(TransactionData transaction, idx_t vector_index, Co
 	// We do another quick statistics scan for row ids here
 	const auto rowid_start = current_row;
 	const auto rowid_end = current_row + max_count;
-	const auto prune_result = RowGroup::CheckRowIdFilter(filter, rowid_start, rowid_end);
+	const auto translation = GetTranslation(state);
+	// a filter on translated row ids cannot be checked against the range of the positions
+	const auto prune_result = translation ? FilterPropagateResult::NO_PRUNING_POSSIBLE
+	                                      : RowGroup::CheckRowIdFilter(filter, rowid_start, rowid_end);
 	if (prune_result == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
 		// We can just break out of the loop here.
 		count = 0;
@@ -120,7 +139,8 @@ void RowIdColumnData::Filter(TransactionData transaction, idx_t vector_index, Co
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = FlatVector::ScatterWriter<row_t>(result);
 	for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
-		result_data[sel.get_index(sel_idx)] = UnsafeNumericCast<int64_t>(current_row + sel.get_index(sel_idx));
+		auto row_id = UnsafeNumericCast<int64_t>(current_row + sel.get_index(sel_idx));
+		result_data[sel.get_index(sel_idx)] = translation ? translation->ToPinned(row_id) : row_id;
 	}
 	// the writes above scatter into positions sel[0..count) which can be anywhere in [0, max_count),
 	// so the vector's logical size must cover the full max_count - using `count` would leave any
@@ -141,8 +161,10 @@ void RowIdColumnData::Select(TransactionData transaction, idx_t vector_index, Co
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	auto result_data = FlatVector::Writer<row_t>(result, count);
 	auto row_start = GetRowStart(state);
+	const auto translation = GetTranslation(state);
 	for (size_t sel_idx = 0; sel_idx < count; sel_idx++) {
-		result_data.WriteValue(UnsafeNumericCast<row_t>(row_start + state.offset_in_column + sel.get_index(sel_idx)));
+		auto row_id = UnsafeNumericCast<row_t>(row_start + state.offset_in_column + sel.get_index(sel_idx));
+		result_data.WriteValue(translation ? translation->ToPinned(row_id) : row_id);
 	}
 	state.offset_in_column += GetVectorCount(vector_index);
 }

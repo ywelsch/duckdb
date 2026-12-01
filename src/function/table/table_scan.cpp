@@ -213,6 +213,21 @@ public:
 	mutex index_scan_lock;
 	//! Keep ART rowids and row-group trees paired while rowid-shifting index vacuum can run.
 	unique_ptr<StorageLockKey> vacuum_lock;
+	//! Set if the transaction has seen other row ids of the table than the ones in the index
+	shared_ptr<const RowIdTranslation> row_id_translation;
+
+	//! The fetched row ids are those of the index: output the ones the transaction has seen
+	void TranslateRowIds(DataChunk &chunk) const {
+		if (!row_id_translation) {
+			return;
+		}
+		for (idx_t i = 0; i < column_ids.size(); i++) {
+			if (column_ids[i].IsRowIdColumn()) {
+				chunk.data[i].Flatten();
+				row_id_translation->ToPinned(chunk.data[i], chunk.size());
+			}
+		}
+	}
 
 public:
 	unique_ptr<LocalTableFunctionState> InitLocalState(ExecutionContext &context,
@@ -316,10 +331,12 @@ public:
 				if (CanRemoveFilterColumns()) {
 					l_state.all_columns.Reset();
 					storage.Fetch(tx, l_state.all_columns, column_ids, local_vector, scan_count, l_state.fetch_state);
+					TranslateRowIds(l_state.all_columns);
 					FilterFetchedRows(l_state.scan_state.GetFilterInfo(), l_state.all_columns);
 					output.ReferenceColumns(l_state.all_columns, projection_ids);
 				} else {
 					storage.Fetch(tx, output, column_ids, local_vector, scan_count, l_state.fetch_state);
+					TranslateRowIds(output);
 					FilterFetchedRows(l_state.scan_state.GetFilterInfo(), output);
 				}
 
@@ -893,6 +910,7 @@ unique_ptr<GlobalTableFunctionState> DuckIndexScanInitGlobal(ClientContext &cont
 	g_state->vacuum_lock = std::move(vacuum_lock);
 
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
+	g_state->row_id_translation = duck_table.GetStorage().GetRowIdTranslation(context);
 	if (input.CanRemoveFilterColumns()) {
 		g_state->projection_ids = input.projection_ids;
 	}

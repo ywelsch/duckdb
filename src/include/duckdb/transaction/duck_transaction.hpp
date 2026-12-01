@@ -10,12 +10,16 @@
 
 #include "duckdb/transaction/transaction.hpp"
 #include "duckdb/common/reference_map.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/transaction/undo_buffer.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
 
 namespace duckdb {
+class RowGroupCollection;
+struct ReaderRowGroups;
 class CommitDropState;
 class DuckTableEntry;
 class RowGroupCollection;
@@ -72,6 +76,11 @@ public:
 	//! Acquire a shared checkpoint lock for a statement, or return null if this transaction already holds one.
 	unique_ptr<StorageLockKey> GetCheckpointLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
+
+	//! From now on the transaction keeps seeing the row ids the table has at this moment - returns its row groups
+	ReaderRowGroups PinRowIds(const shared_ptr<RowGroupCollection> &collection);
+	//! The row id version of the table whose row ids the transaction keeps seeing, if any
+	optional_idx GetRowIdPin(RowGroupCollection &collection);
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;
@@ -134,6 +143,10 @@ private:
 	unique_ptr<StorageLockKey> checkpoint_lock;
 	//! Lock that prevents vacuums from starting
 	unique_ptr<StorageLockKey> vacuum_lock;
+	//! The tables whose row ids a statement of the transaction named, with the row id version it has seen
+	mutex row_id_pin_lock;
+	reference_map_t<RowGroupCollection, pair<shared_ptr<RowGroupCollection>, idx_t>> row_id_pins;
+	atomic<bool> has_row_id_pins {false};
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
 	//! Map of all sequences that were used during the transaction and the value they had in this transaction

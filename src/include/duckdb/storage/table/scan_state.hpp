@@ -22,6 +22,7 @@
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
+class RowIdTranslation;
 class AdaptiveFilter;
 class BlockAllocator;
 struct PrefetchState;
@@ -279,6 +280,7 @@ private:
 	//! The context the scan runs in; not part of the assignment itself
 	mutable optional_ptr<Context> context;
 	shared_ptr<RowGroupSegmentTree> row_groups;
+	shared_ptr<const RowIdTranslation> row_id_translation;
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<RowGroup> pinned_row_group;
 	idx_t vector_index = 0;
@@ -309,6 +311,8 @@ public:
 	unsafe_vector<ColumnScanState> column_scans;
 	//! Row group segment tree we are scanning
 	shared_ptr<RowGroupSegmentTree> row_groups;
+	//! Set if the scan emits the row ids the transaction has seen instead of those of the row groups
+	shared_ptr<const RowIdTranslation> row_id_translation;
 	//! The total maximum row index
 	idx_t max_row;
 	//! The current batch index
@@ -460,6 +464,7 @@ struct ParallelCollectionScanState {
 	//! The row group collection we are scanning
 	RowGroupCollection *collection;
 	shared_ptr<RowGroupSegmentTree> row_groups;
+	shared_ptr<const RowIdTranslation> row_id_translation;
 	optional_ptr<SegmentNode<RowGroup>> current_row_group;
 	idx_t vector_index;
 	idx_t max_row;

@@ -235,7 +235,11 @@ SinkResultType PhysicalUpdate::Sink(ExecutionContext &context, DataChunk &chunk,
 		update_chunk.data[i].Reference(chunk.data[binding.Index()]);
 	}
 
-	auto &row_ids = chunk.data[chunk.ColumnCount() - 1];
+	auto &scanned_row_ids = chunk.data[chunk.ColumnCount() - 1];
+	// the scan gave the row ids the transaction has seen, the storage is addressed by the live ones
+	Vector live_row_ids(LogicalType::ROW_TYPE);
+	const bool translated = table.LiveRowIds(context.client, scanned_row_ids, chunk.size(), live_row_ids);
+	auto &row_ids = translated ? live_row_ids : scanned_row_ids;
 	DataChunk &mock_chunk = l_state.mock_chunk;
 
 	// Regular in-place update.

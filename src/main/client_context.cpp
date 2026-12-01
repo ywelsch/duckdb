@@ -39,6 +39,7 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/statement_row_groups.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/transaction/transaction_context.hpp"
 #include "duckdb/transaction/transaction_manager.hpp"
@@ -467,6 +468,10 @@ void ClientContext::CheckIfPreparedStatementIsExecutable(PreparedStatementData &
 			    StatementTypeToString(statement.statement_type), modified_database));
 		}
 		meta_transaction.ModifyDatabase(*this, *entry, it.second.modifications);
+	}
+	if (statement.properties.names_row_ids && !transaction.IsAutoCommit()) {
+		// the transaction keeps seeing the row ids this statement sees, also after a checkpoint moved the rows
+		StatementRowGroups::NamesRowIds(*this);
 	}
 }
 

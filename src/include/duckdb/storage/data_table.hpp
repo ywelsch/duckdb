@@ -107,6 +107,10 @@ public:
 	idx_t MaxThreads(ClientContext &context) const;
 	//! Whether the running statement reads the live row groups of the table: their row ids are those in the indexes
 	bool ReadsLiveRowGroups(ClientContext &context);
+	//! Set if the transaction has seen row ids of the table that differ from those of the row groups it reads
+	shared_ptr<const RowIdTranslation> GetRowIdTranslation(ClientContext &context);
+	//! Translates row ids the transaction has seen to those of the row groups - false if they are the same
+	bool LiveRowIds(ClientContext &context, Vector &row_ids, idx_t count, Vector &result);
 	void InitializeParallelScan(ClientContext &context, ParallelTableScanState &state,
 	                            const vector<ColumnIndex> &column_indexes);
 	optional_idx NextParallelScan(ClientContext &context, ParallelTableScanState &state, TableScanState &scan_state,

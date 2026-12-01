@@ -8,7 +8,9 @@
 
 #pragma once
 
+#include "duckdb/common/map.hpp"
 #include "duckdb/storage/table/row_group.hpp"
+#include "duckdb/storage/table/row_id_renumbering.hpp"
 #include "duckdb/storage/table/segment_tree.hpp"
 #include "duckdb/storage/statistics/column_statistics.hpp"
 #include "duckdb/storage/table/table_statistics.hpp"
@@ -89,6 +91,8 @@ struct CollectionCheckpointResult {
 	idx_t checkpointed_row_group_count = 0;
 	//! Whether rows get new row ids when these row groups are installed
 	bool row_ids_changed = false;
+	//! Where the merged rows went, if this storage keeps the row ids of all other rows
+	shared_ptr<RowIdRenumbering> renumbering;
 };
 
 //! The row groups a statement reads a table from
@@ -98,6 +102,8 @@ struct ReaderRowGroups {
 	idx_t row_id_version = 0;
 	//! Whether such a checkpoint ran since they were read: these are row groups from before it, not the live ones
 	bool stale = false;
+	//! Set if the transaction has seen row ids of the table that these row groups have changed since
+	shared_ptr<const RowIdTranslation> row_id_translation;
 };
 
 class RowGroupCollection {
@@ -270,6 +276,11 @@ public:
 	shared_ptr<RowGroupSegmentTree> GetRowGroups() const;
 	//! The live row groups together with the version of their row ids
 	ReaderRowGroups GetLiveRowGroups() const;
+	//! The live row groups, with their row ids pinned: they can be translated to later ones until UnpinRowIds
+	ReaderRowGroups PinRowIds();
+	void UnpinRowIds(idx_t version);
+	//! Translates between the row ids of a pinned version and those of a later one - null if they are the same
+	shared_ptr<const RowIdTranslation> GetRowIdTranslation(idx_t pinned_version, idx_t version) const;
 
 	//! The metadata blocks of the table data of this collection, as read from disk or written by the last checkpoint
 	const vector<MetaBlockPointer> &GetMetadataPointers() const {
@@ -285,7 +296,8 @@ private:
 	optional_ptr<SegmentNode<RowGroup>> NextUpdateRowGroup(RowGroupSegmentTree &row_groups, row_t *ids, idx_t &pos,
 	                                                       idx_t count) const;
 
-	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, bool row_ids_changed = false);
+	void SetRowGroups(shared_ptr<RowGroupSegmentTree> row_groups, bool row_ids_changed = false,
+	                  shared_ptr<const RowIdRenumbering> renumbering = nullptr);
 	//! The end of the rows that a scan of the row groups reads
 	idx_t GetScanEnd(RowGroupSegmentTree &row_groups, bool stale) const;
 
@@ -309,6 +321,11 @@ private:
 	shared_ptr<RowGroupSegmentTree> owned_row_groups;
 	//! Counts the checkpoints that gave rows new row ids, guarded by the lock above
 	idx_t row_id_version = 0;
+	//! The number of transactions that keep the row ids they have seen, per row id version (same lock)
+	map<idx_t, idx_t> row_id_pins;
+	//! Where the checkpoint that ended a row id version moved the rows, kept while that version or an older one is
+	//! pinned (same lock)
+	unordered_map<idx_t, shared_ptr<const RowIdRenumbering>> renumberings;
 	//! Table statistics
 	TableStatistics stats;
 	//! Allocation size, only tracked for appends
