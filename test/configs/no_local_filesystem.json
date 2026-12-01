@@ -44,6 +44,12 @@
       "paths": [
         "test/sql/settings/test_disabled_file_systems.test"
       ]
+    },
+    {
+      "reason": "Loads a database file, and the runner still reads a variable of the test after it skipped the file.",
+      "paths": [
+        "test/sql/storage/vacuum_checkpoint_transaction_row_ids_statements.test_slow"
+      ]
     }
   ]
 }
