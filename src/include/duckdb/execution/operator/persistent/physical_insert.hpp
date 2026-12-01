@@ -17,6 +17,7 @@
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/optimistic_data_writer.hpp"
+#include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/execution/row_id_deduplicator.hpp"
 
@@ -38,6 +39,8 @@ public:
 	ColumnDataCollection return_collection;
 	//! Leftover thread-local collections (smaller than a row group) that are compacted and merged in Finalize.
 	vector<PhysicalIndex> unmerged_collections;
+	//! Held while a conflict action resolves row ids from the indexes
+	StorageLockKey vacuum_lock;
 };
 
 class InsertLocalState : public LocalSinkState {

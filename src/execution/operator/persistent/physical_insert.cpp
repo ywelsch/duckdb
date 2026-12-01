@@ -25,6 +25,7 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table/update_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 #include "duckdb/transaction/local_storage.hpp"
 
 namespace duckdb {
@@ -126,6 +127,10 @@ unique_ptr<GlobalSinkState> PhysicalInsert::GetGlobalSinkState(ClientContext &co
 		table = insert_table;
 	}
 	auto result = make_uniq<InsertGlobalState>(context, GetTypes(), *table);
+	if (action_type != OnConflictAction::THROW) {
+		// like an index scan: the row ids of the conflicts have to match the row groups they are fetched from
+		result->vacuum_lock = DuckTransactionManager::Get(table->GetStorage().GetAttached()).SharedVacuumLock();
+	}
 	return std::move(result);
 }
 
