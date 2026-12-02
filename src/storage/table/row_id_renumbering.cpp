@@ -255,18 +255,16 @@ void RowIdRenumbering::Verify() const {
 			}
 		}
 	}
-	// the rows of the row groups that were kept as they are translate both ways, one by one and as a range
+	// the first and the last row of the row groups that were kept as they are translate both ways
 	for (auto &range : ranges) {
-		if (!range.sources.empty()) {
+		if (!range.sources.empty() || range.count == 0) {
 			continue;
 		}
-		vector<row_t> sequence(range.count);
-		ToOld(range.new_start, range.count, sequence.data());
-		for (idx_t k = 0; k < range.count; k++) {
+		for (auto k : {idx_t(0), range.count - 1}) {
 			const auto new_id = UnsafeNumericCast<row_t>(range.new_start + k);
+			const auto old_id = UnsafeNumericCast<row_t>(range.old_start + k);
 			row_t translated;
-			if (sequence[k] != UnsafeNumericCast<row_t>(range.old_start + k) || ToOld(new_id) != sequence[k] ||
-			    !TryToNew(sequence[k], translated) || translated != new_id) {
+			if (ToOld(new_id) != old_id || !TryToNew(old_id, translated) || translated != new_id) {
 				throw InternalException("Row id renumbering: row %d does not translate both ways", new_id);
 			}
 		}

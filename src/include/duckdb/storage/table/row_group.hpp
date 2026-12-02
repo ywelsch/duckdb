@@ -196,7 +196,6 @@ public:
 	void InitializeColumnScans(CollectionScanState &state);
 	//! Checks the given set of table filters against the row-group statistics. Returns false if the entire row group
 	//! can be skipped.
-	//! With a translation, filters on rowid are checked against the row ids the transaction has seen
 	bool CheckZonemap(optional_ptr<ClientContext> context, ScanFilterInfo &filters, idx_t row_start,
 	                  optional_ptr<const RowIdTranslation> row_id_translation = nullptr);
 	//! Checks the given set of table filters against the zonemaps of their columns. Returns false if any vectors were
