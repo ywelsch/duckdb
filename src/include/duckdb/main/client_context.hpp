@@ -55,6 +55,7 @@ class ClientContextLock;
 struct CreateScalarFunctionInfo;
 class ScalarFunctionCatalogEntry;
 struct ActiveQueryContext;
+class StatementTableSnapshots;
 struct ParserOptions;
 class SimpleBufferedData;
 class BufferedData;
@@ -282,6 +283,8 @@ public:
 
 	//! Returns the current executor
 	Executor &GetExecutor();
+	//! Returns the table snapshots of the running statement, if a statement is running
+	optional_ptr<StatementTableSnapshots> TryGetStatementTableSnapshots();
 
 	//! Return the current logger
 	Logger &GetLogger() const;
