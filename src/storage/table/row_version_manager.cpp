@@ -346,6 +346,7 @@ shared_ptr<RowVersionManager> RowVersionManager::Deserialize(MetaBlockPointer de
 	}
 	version_info->newest_uncheckpointed_delete_commit = optional_idx();
 	version_info->oldest_uncheckpointed_delete_commit = optional_idx();
+	version_info->deserialized_bytes = source.GetBytesRead();
 	return version_info;
 }
 

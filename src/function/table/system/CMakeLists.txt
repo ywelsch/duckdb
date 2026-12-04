@@ -4,6 +4,7 @@ add_library_unity(
   duckdb_connection_count.cpp
   duckdb_approx_database_count.cpp
   duckdb_columns.cpp
+  pragma_metadata_layout.cpp
   duckdb_constraints.cpp
   duckdb_coordinate_systems.cpp
   duckdb_databases.cpp

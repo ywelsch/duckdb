@@ -32,6 +32,7 @@ void MetadataReader::ReadData(data_ptr_t buffer, idx_t read_size) {
 }
 
 void MetadataReader::ReadData(Context &context, data_ptr_t buffer, idx_t read_size) {
+	bytes_read += read_size;
 	while (offset + read_size > capacity) {
 		// cannot read entire entry from block
 		// first read what we can from this block

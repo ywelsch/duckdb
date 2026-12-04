@@ -30,6 +30,10 @@ struct PragmaStorageInfo {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
+struct PragmaMetadataLayout {
+	static void RegisterFunction(BuiltinFunctions &set);
+};
+
 struct PragmaMetadataInfo {
 	static void RegisterFunction(BuiltinFunctions &set);
 };

@@ -75,6 +75,10 @@ private:
 	//! deserialized content (with the current storage format checkpointed ids are always settled).
 	bool needs_compression_check = false;
 
+public:
+	//! Instrumentation: bytes read by Deserialize
+	idx_t deserialized_bytes = 0;
+
 private:
 	FixedSizeAllocator &GetAllocator() {
 		return allocator;

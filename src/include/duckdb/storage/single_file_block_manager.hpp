@@ -108,6 +108,10 @@ public:
 	bool UnregisterExpiredBlock(block_id_t id) override;
 	//! Return the meta block id
 	idx_t GetMetaBlock() override;
+	//! Instrumentation: the root of the free list chain
+	idx_t GetFreeListId() const {
+		return free_list_id;
+	}
 	//! Read the content of the block from disk
 	void Read(Context &context, Block &block) override;
 

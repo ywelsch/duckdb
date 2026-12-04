@@ -253,6 +253,10 @@ public:
 	shared_ptr<RowGroupSegmentTree> GetRowGroups() const;
 
 	//! The metadata blocks of the table data of this collection, as read from disk or written by the last checkpoint
+	//! Instrumentation: the root pointer of the table data as read from disk or written by the last checkpoint
+	MetaBlockPointer GetMetadataPointer() const {
+		return metadata_pointer;
+	}
 	const vector<MetaBlockPointer> &GetMetadataPointers() const {
 		return metadata_pointers;
 	}

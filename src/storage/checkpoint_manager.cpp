@@ -448,9 +448,11 @@ void SingleFileCheckpointReader::LoadFromStorage() {
 	}
 
 	// create the MetadataReader to read from the storage
-	MetadataReader reader(metadata_manager, meta_block);
+	storage.debug_catalog_pointers.clear();
+	MetadataReader reader(metadata_manager, meta_block, &storage.debug_catalog_pointers);
 	auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
 	LoadCheckpoint(transaction, reader);
+	storage.debug_catalog_bytes = reader.GetBytesRead();
 }
 
 void CheckpointWriter::WriteEntry(CatalogEntry &entry, Serializer &serializer) {

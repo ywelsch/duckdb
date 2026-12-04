@@ -31,6 +31,11 @@ public:
 
 	MetaBlockPointer GetMetaBlockPointer();
 
+	//! Instrumentation: the number of bytes read so far
+	idx_t GetBytesRead() const {
+		return bytes_read;
+	}
+
 	MetadataManager &GetMetadataManager() {
 		return manager;
 	}
@@ -63,6 +68,7 @@ private:
 	idx_t cycle_check_pointer;
 	idx_t cycle_check_at;
 	idx_t blocks_read;
+	idx_t bytes_read = 0;
 };
 
 } // namespace duckdb

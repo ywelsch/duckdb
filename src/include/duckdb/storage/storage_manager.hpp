@@ -68,6 +68,10 @@ public:
 	//! or the file's block allocation size, if it is an existing database.
 	void Initialize(Context &context);
 
+	//! Instrumentation: the metadata blocks and bytes of the catalog chain read at load
+	vector<MetaBlockPointer> debug_catalog_pointers;
+	idx_t debug_catalog_bytes = 0;
+
 	static bool TargetAtLeastVersion(StorageVersion version, idx_t target_version);
 	static bool TargetAtLeastVersion(StorageVersion version, StorageVersion target_version);
 	static bool IsPriorToVersion(StorageVersion version, StorageVersion target_version);
