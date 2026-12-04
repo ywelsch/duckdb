@@ -148,17 +148,24 @@ static void AppendIndexEntries(BoundIndex &index, DataChunk &chunk, Vector &row_
 	}
 }
 
-static bool TryDeleteAll(BoundIndex &index, DataChunk &chunk, Vector &row_ids) {
-	const auto delete_count = index.TryDelete(chunk, row_ids, nullptr, nullptr);
+//! Deletes the rows from the delta that are in it, and appends the other rows to the target
+static void DeleteOrAppend(BoundIndex &delta, BoundIndex &target, DataChunk &chunk, Vector &row_ids) {
+	SelectionVector remaining_sel(STANDARD_VECTOR_SIZE);
+	const auto delete_count = delta.TryDelete(chunk, row_ids, nullptr, remaining_sel);
+	if (delete_count == chunk.size()) {
+		return;
+	}
 	if (delete_count == 0) {
-		return false;
+		AppendIndexEntries(target, chunk, row_ids);
+		return;
 	}
-	if (delete_count != chunk.size()) {
-		// This should not happen: RemoveFromIndexes works on a per-row-group basis, and appends during a checkpoint
-		// always use new row groups, so the two groups of data should be separate.
-		throw InternalException("IndexEntry::RemoveFromIndex - partially deleted from the checkpoint delta");
-	}
-	return true;
+	// a delete can cover rows from before and after the delta was created
+	const auto remaining_count = chunk.size() - delete_count;
+	DataChunk remaining_chunk;
+	remaining_chunk.InitializeEmpty(chunk.GetTypes());
+	remaining_chunk.Slice(chunk, remaining_sel, remaining_count);
+	Vector remaining_row_ids(row_ids, remaining_sel, remaining_count);
+	AppendIndexEntries(target, remaining_chunk, remaining_row_ids);
 }
 
 static void ApplyIndexRemoval(BoundIndex &index, IndexDeltas &deltas, DataChunk &chunk, Vector &row_ids,
@@ -220,7 +227,9 @@ static void ApplyIndexRemovalDuringCheckpoint(BoundIndex &index, IndexDeltas &de
 		// If we have also added data during this checkpoint, we might need to remove from there instead.
 		// We FIRST try to remove from "added_data_during_checkpoint"; any rows that are not there are added to
 		// "removed_data_during_checkpoint".
-		if (!added_data || !TryDeleteAll(*added_data, chunk, row_ids)) {
+		if (added_data) {
+			DeleteOrAppend(*added_data, removed_data, chunk, row_ids);
+		} else {
 			AppendIndexEntries(removed_data, chunk, row_ids);
 		}
 		if (removal_type == IndexRemovalType::MAIN_INDEX) {
@@ -240,9 +249,7 @@ static void ApplyIndexRemovalDuringCheckpoint(BoundIndex &index, IndexDeltas &de
 		// Revert by first trying to remove from "removed_data_during_checkpoint"; any rows that were not removed are
 		// re-added to "added_data_during_checkpoint".
 		if (auto added_data = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT)) {
-			if (!TryDeleteAll(removed_data, chunk, row_ids)) {
-				AppendIndexEntries(*added_data, chunk, row_ids);
-			}
+			DeleteOrAppend(removed_data, *added_data, chunk, row_ids);
 		} else {
 			removed_data.Delete(chunk, row_ids);
 		}
