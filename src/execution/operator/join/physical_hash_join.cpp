@@ -722,6 +722,10 @@ static bool CanUseDictSurvivingJoin(const PhysicalHashJoin &op, const JoinHashTa
 	if (build_side_multi_source) {
 		return false;
 	}
+	// A RIGHT delim join sinks the build side itself and leaves a dummy scan here, so its producers are unknown.
+	if (op.children[1].get().type == PhysicalOperatorType::DUMMY_SCAN) {
+		return false;
+	}
 	// SINGLE joins need FlatVector::SetNull on unmatched rows; dictionary vectors cannot supply it
 	if (ht.join_type == JoinType::SINGLE) {
 		return false;
