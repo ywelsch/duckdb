@@ -58,6 +58,8 @@ struct LayoutRow {
 
 struct MetadataLayoutBindData : public TableFunctionData {
 	Identifier db_name;
+	idx_t partition = 0;
+	idx_t partitions = 1;
 };
 
 struct TableWalkState {
@@ -81,6 +83,8 @@ struct MetadataLayoutState : public GlobalTableFunctionState {
 	bool emitted_global = false;
 	idx_t table_idx = 0;
 	unique_ptr<TableWalkState> table_state;
+	idx_t partition = 0;
+	idx_t partitions = 1;
 };
 
 vector<idx_t> ToSubBlocks(const vector<MetaBlockPointer> &pointers, idx_t start = 0) {
@@ -89,6 +93,30 @@ vector<idx_t> ToSubBlocks(const vector<MetaBlockPointer> &pointers, idx_t start 
 		result.push_back(pointers[i].block_pointer);
 	}
 	return result;
+}
+
+//! Row groups are split into contiguous ranges per partition, so partitions read disjoint metadata
+bool InPartition(idx_t rg_idx, idx_t row_group_count, idx_t partition, idx_t partitions) {
+	return rg_idx * partitions / row_group_count == partition;
+}
+
+void ReadPartitionParameters(TableFunctionBindInput &input, idx_t &partition, idx_t &partitions) {
+	auto partitions_entry = input.named_parameters.find("partitions");
+	if (partitions_entry != input.named_parameters.end() && !partitions_entry->second.IsNull()) {
+		auto value = partitions_entry->second.GetValue<int64_t>();
+		if (value < 1) {
+			throw BinderException("partitions must be at least 1");
+		}
+		partitions = NumericCast<idx_t>(value);
+	}
+	auto partition_entry = input.named_parameters.find("partition");
+	if (partition_entry != input.named_parameters.end() && !partition_entry->second.IsNull()) {
+		auto value = partition_entry->second.GetValue<int64_t>();
+		if (value < 0 || NumericCast<idx_t>(value) >= partitions) {
+			throw BinderException("partition must be between 0 and partitions - 1");
+		}
+		partition = NumericCast<idx_t>(value);
+	}
 }
 
 idx_t CountSegments(const PersistentColumnData &data) {
@@ -153,12 +181,15 @@ unique_ptr<FunctionData> MetadataLayoutBind(ClientContext &context, TableFunctio
 	} else {
 		result->db_name = Identifier(StringValue::Get(input.inputs[0]));
 	}
+	ReadPartitionParameters(input, result->partition, result->partitions);
 	return std::move(result);
 }
 
 unique_ptr<GlobalTableFunctionState> MetadataLayoutInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto &bind_data = input.bind_data->Cast<MetadataLayoutBindData>();
 	auto result = make_uniq<MetadataLayoutState>();
+	result->partition = bind_data.partition;
+	result->partitions = bind_data.partitions;
 	auto &catalog = Catalog::GetCatalog(context, bind_data.db_name);
 	auto &attached = catalog.GetAttached();
 	if (attached.IsSystem() || attached.IsTemporary() || catalog.InMemory()) {
@@ -248,7 +279,9 @@ bool StartTable(MetadataLayoutState &state, DuckTableEntry &table) {
 	row.start_offset = Value::BIGINT(pointer.offset);
 	row.row_count = Value::BIGINT(NumericCast<int64_t>(table_state->row_group_count));
 	row.info = Value(StringUtil::Format("columns=%llu", collection.GetTypes().size()));
-	state.pending.push_back(std::move(row));
+	if (state.partition == 0) {
+		state.pending.push_back(std::move(row));
+	}
 
 	state.table_state = std::move(table_state);
 	return true;
@@ -275,6 +308,9 @@ void WalkRowGroup(MetadataLayoutState &state) {
 	deserializer.Begin();
 	auto row_group_pointer = RowGroup::Deserialize(deserializer);
 	deserializer.End();
+	if (!InPartition(rg_idx, table_state.row_group_count, state.partition, state.partitions)) {
+		return;
+	}
 
 	LayoutRow rg_row;
 	rg_row.kind = "row_group_pointer";
@@ -351,7 +387,9 @@ void WalkRowGroup(MetadataLayoutState &state) {
 bool ProduceRows(MetadataLayoutState &state) {
 	if (!state.emitted_global) {
 		state.emitted_global = true;
-		EmitGlobal(state);
+		if (state.partition == 0) {
+			EmitGlobal(state);
+		}
 		return true;
 	}
 	while (true) {
@@ -420,6 +458,8 @@ void MetadataLayoutFunction(ClientContext &context, TableFunctionInput &data_p, 
 struct MetadataBytesBindData : public TableFunctionData {
 	Identifier db_name;
 	idx_t row_group_sample = 1;
+	idx_t partition = 0;
+	idx_t partitions = 1;
 };
 
 struct MetadataBytesRow {
@@ -465,6 +505,7 @@ unique_ptr<FunctionData> MetadataBytesBind(ClientContext &context, TableFunction
 		}
 		result->row_group_sample = NumericCast<idx_t>(value);
 	}
+	ReadPartitionParameters(input, result->partition, result->partitions);
 	return std::move(result);
 }
 
@@ -494,8 +535,9 @@ unique_ptr<GlobalTableFunctionState> MetadataBytesInit(ClientContext &context, T
 	auto &block_manager = storage.GetBlockManager();
 	auto &metadata_manager = block_manager.GetMetadataManager();
 
+	auto first_partition = bind_data.partition == 0;
 	// the catalog, profiled while the database was loaded
-	if (storage.debug_catalog_profile) {
+	if (first_partition && storage.debug_catalog_profile) {
 		CollectProfileRows(*storage.debug_catalog_profile, result->rows);
 	}
 
@@ -503,7 +545,7 @@ unique_ptr<GlobalTableFunctionState> MetadataBytesInit(ClientContext &context, T
 	// the free list: a raw format, sized from its counts
 	auto &sf_block_manager = block_manager.Cast<SingleFileBlockManager>();
 	MetaBlockPointer free_pointer(sf_block_manager.GetFreeListId(), 0);
-	if (free_pointer.IsValid()) {
+	if (first_partition && free_pointer.IsValid()) {
 		MetadataReader reader(metadata_manager, free_pointer);
 		auto free_count = reader.Read<uint64_t>();
 		for (idx_t i = 0; i < free_count; i++) {
@@ -559,26 +601,36 @@ unique_ptr<GlobalTableFunctionState> MetadataBytesInit(ClientContext &context, T
 		auto &columns = bound_info->Base().columns;
 		{
 			BinaryDeserializer stats_deserializer(reader);
-			stats_deserializer.SetObserver(profile);
+			if (first_partition) {
+				stats_deserializer.SetObserver(profile);
+			}
 			stats_deserializer.Begin();
 			TableStatistics table_stats;
 			table_stats.Deserialize(stats_deserializer, columns);
 			stats_deserializer.End();
 		}
 		auto row_group_count = reader.Read<uint64_t>();
-		profile.AddManual("row_group_count", sizeof(uint64_t));
-		profile.AddItem(reader.GetBytesRead());
+		if (first_partition) {
+			profile.AddManual("row_group_count", sizeof(uint64_t));
+			profile.AddItem(reader.GetBytesRead());
+		}
 
 		for (idx_t rg_idx = 0; rg_idx < row_group_count; rg_idx++) {
 			// the row group pointer
 			profile.SetReader(reader);
 			profile.SetRoot("row_group_pointer");
 			auto before = reader.GetBytesRead();
+			auto in_partition = InPartition(rg_idx, row_group_count, bind_data.partition, bind_data.partitions);
 			BinaryDeserializer rg_deserializer(reader);
-			rg_deserializer.SetObserver(profile);
+			if (in_partition) {
+				rg_deserializer.SetObserver(profile);
+			}
 			rg_deserializer.Begin();
 			auto row_group_pointer = RowGroup::Deserialize(rg_deserializer);
 			rg_deserializer.End();
+			if (!in_partition) {
+				continue;
+			}
 			profile.AddItem(reader.GetBytesRead() - before);
 			if (rg_idx % bind_data.row_group_sample != 0) {
 				continue;
@@ -639,18 +691,28 @@ void PragmaMetadataLayout::RegisterFunction(BuiltinFunctions &set) {
 	TableFunctionSet metadata_bytes("pragma_metadata_bytes");
 	TableFunction bytes_default({}, MetadataBytesFunction, MetadataBytesBind, MetadataBytesInit);
 	bytes_default.GetSignature().AddKeywordOnly("row_group_sample", LogicalType::BIGINT, Value::BIGINT(1));
+	bytes_default.GetSignature().AddKeywordOnly("partition", LogicalType::BIGINT, Value::BIGINT(0));
+	bytes_default.GetSignature().AddKeywordOnly("partitions", LogicalType::BIGINT, Value::BIGINT(1));
 	metadata_bytes.AddFunction(bytes_default);
 	TableFunction bytes_db(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
 	                       MetadataBytesFunction, MetadataBytesBind, MetadataBytesInit);
 	bytes_db.GetSignature().AddKeywordOnly("row_group_sample", LogicalType::BIGINT, Value::BIGINT(1));
+	bytes_db.GetSignature().AddKeywordOnly("partition", LogicalType::BIGINT, Value::BIGINT(0));
+	bytes_db.GetSignature().AddKeywordOnly("partitions", LogicalType::BIGINT, Value::BIGINT(1));
 	metadata_bytes.AddFunction(bytes_db);
 	metadata_bytes.ApplyToFunctions([](TableFunction &function) { function.stability = FunctionStability::VOLATILE; });
 	set.AddFunction(metadata_bytes);
 
 	TableFunctionSet metadata_layout("pragma_metadata_layout");
-	metadata_layout.AddFunction(TableFunction({}, MetadataLayoutFunction, MetadataLayoutBind, MetadataLayoutInit));
-	metadata_layout.AddFunction(TableFunction(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
-	                                          MetadataLayoutFunction, MetadataLayoutBind, MetadataLayoutInit));
+	TableFunction layout_default({}, MetadataLayoutFunction, MetadataLayoutBind, MetadataLayoutInit);
+	layout_default.GetSignature().AddKeywordOnly("partition", LogicalType::BIGINT, Value::BIGINT(0));
+	layout_default.GetSignature().AddKeywordOnly("partitions", LogicalType::BIGINT, Value::BIGINT(1));
+	metadata_layout.AddFunction(layout_default);
+	TableFunction layout_db(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
+	                        MetadataLayoutFunction, MetadataLayoutBind, MetadataLayoutInit);
+	layout_db.GetSignature().AddKeywordOnly("partition", LogicalType::BIGINT, Value::BIGINT(0));
+	layout_db.GetSignature().AddKeywordOnly("partitions", LogicalType::BIGINT, Value::BIGINT(1));
+	metadata_layout.AddFunction(layout_db);
 	metadata_layout.ApplyToFunctions([](TableFunction &function) { function.stability = FunctionStability::VOLATILE; });
 	set.AddFunction(metadata_layout);
 }
