@@ -15,6 +15,7 @@
 #include "duckdb/storage/checkpoint/table_index_writer.hpp"
 
 namespace duckdb {
+class DeserializeObserver;
 
 // Forward declaration.
 class AttachedDatabase;
@@ -116,6 +117,8 @@ protected:
 
 protected:
 	virtual void LoadCheckpoint(CatalogTransaction transaction, MetadataReader &reader);
+	//! Instrumentation: observes the catalog deserializer
+	optional_ptr<DeserializeObserver> load_observer;
 	virtual void ReadEntry(CatalogTransaction transaction, Deserializer &deserializer);
 	virtual void ReadSchema(CatalogTransaction transaction, Deserializer &deserializer);
 	virtual void ReadTable(CatalogTransaction transaction, Deserializer &deserializer);

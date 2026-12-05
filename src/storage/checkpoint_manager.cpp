@@ -1,4 +1,5 @@
 #include "duckdb/storage/checkpoint_manager.hpp"
+#include "duckdb/storage/metadata/metadata_byte_profile.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_index_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
@@ -418,6 +419,7 @@ void SingleFileCheckpointWriter::CreateCheckpoint() {
 
 void CheckpointReader::LoadCheckpoint(CatalogTransaction transaction, MetadataReader &reader) {
 	BinaryDeserializer deserializer(reader);
+	deserializer.SetObserver(load_observer);
 	deserializer.Set<Catalog &>(catalog);
 	deserializer.Begin();
 	deserializer.ReadList(100, "catalog_entries", [&](Deserializer::List &list, idx_t i) {
@@ -450,9 +452,16 @@ void SingleFileCheckpointReader::LoadFromStorage() {
 	// create the MetadataReader to read from the storage
 	storage.debug_catalog_pointers.clear();
 	MetadataReader reader(metadata_manager, meta_block, &storage.debug_catalog_pointers);
+	auto profile = make_shared_ptr<MetadataByteProfile>();
+	profile->SetRoot("catalog");
+	profile->SetReader(reader);
+	load_observer = profile.get();
 	auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
 	LoadCheckpoint(transaction, reader);
+	load_observer = nullptr;
 	storage.debug_catalog_bytes = reader.GetBytesRead();
+	profile->AddItem(reader.GetBytesRead());
+	storage.debug_catalog_profile = std::move(profile);
 }
 
 void CheckpointWriter::WriteEntry(CatalogEntry &entry, Serializer &serializer) {

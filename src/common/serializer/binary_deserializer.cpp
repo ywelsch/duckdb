@@ -1,19 +1,26 @@
 #include "duckdb/common/serializer/binary_deserializer.hpp"
+#include "duckdb/common/serializer/deserialize_observer.hpp"
 
 namespace duckdb {
 
 //-------------------------------------------------------------------------
 // Nested Type Hooks
 //-------------------------------------------------------------------------
-void BinaryDeserializer::OnPropertyBegin(const field_id_t field_id, const char *) {
+void BinaryDeserializer::OnPropertyBegin(const field_id_t field_id, const char *tag) {
 	auto field = NextField();
 	if (field != field_id) {
 		throw SerializationException("Failed to deserialize: field id mismatch, expected: %d, got: %d", field_id,
 		                             field);
 	}
+	if (observer) {
+		observer->OnPropertyBegin(tag);
+	}
 }
 
 void BinaryDeserializer::OnPropertyEnd() {
+	if (observer) {
+		observer->OnPropertyEnd();
+	}
 }
 
 bool BinaryDeserializer::OnOptionalPropertyBegin(const field_id_t field_id, const char *s) {
@@ -21,11 +28,17 @@ bool BinaryDeserializer::OnOptionalPropertyBegin(const field_id_t field_id, cons
 	auto present = next_field == field_id;
 	if (present) {
 		ConsumeField();
+		if (observer) {
+			observer->OnPropertyBegin(s);
+		}
 	}
 	return present;
 }
 
 void BinaryDeserializer::OnOptionalPropertyEnd(bool present) {
+	if (present && observer) {
+		observer->OnPropertyEnd();
+	}
 }
 
 void BinaryDeserializer::OnObjectBegin() {

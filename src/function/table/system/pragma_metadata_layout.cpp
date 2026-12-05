@@ -24,6 +24,8 @@
 #include "duckdb/storage/data_pointer.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
+#include "duckdb/storage/metadata/metadata_byte_profile.hpp"
+#include "duckdb/storage/table/table_statistics.hpp"
 #include "duckdb/storage/single_file_block_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table/column_data.hpp"
@@ -406,9 +408,245 @@ void MetadataLayoutFunction(ClientContext &context, TableFunctionInput &data_p, 
 	}
 }
 
+//===--------------------------------------------------------------------===//
+// pragma_metadata_bytes: bytes per serialized property path
+//===--------------------------------------------------------------------===//
+// SELECT * FROM pragma_metadata_bytes('db', row_group_sample := 10);
+// root: catalog | free_list | table_stats | row_group_pointer | deletes | column:<type id>
+// path '' is the root itself: bytes = all its structures, occurrences = how many there are
+// bytes of a path include its nested paths; with row_group_sample N, only every Nth row group's columns and
+// deletes are read (scale those roots by N)
+
+struct MetadataBytesBindData : public TableFunctionData {
+	Identifier db_name;
+	idx_t row_group_sample = 1;
+};
+
+struct MetadataBytesRow {
+	string root;
+	string path;
+	idx_t depth;
+	idx_t bytes;
+	idx_t occurrences;
+};
+
+struct MetadataBytesState : public GlobalTableFunctionState {
+	vector<MetadataBytesRow> rows;
+	idx_t offset = 0;
+	idx_t row_group_sample = 1;
+};
+
+unique_ptr<FunctionData> MetadataBytesBind(ClientContext &context, TableFunctionBindInput &input,
+                                           vector<LogicalType> &return_types, vector<Identifier> &names) {
+	names.emplace_back("root");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("path");
+	return_types.emplace_back(LogicalType::VARCHAR);
+	names.emplace_back("depth");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("bytes");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("occurrences");
+	return_types.emplace_back(LogicalType::BIGINT);
+	names.emplace_back("row_group_sample");
+	return_types.emplace_back(LogicalType::BIGINT);
+
+	auto result = make_uniq<MetadataBytesBindData>();
+	if (input.inputs.empty()) {
+		result->db_name = DatabaseManager::GetDefaultDatabase(context);
+	} else {
+		result->db_name = Identifier(StringValue::Get(input.inputs[0]));
+	}
+	auto sample = input.named_parameters.find("row_group_sample");
+	if (sample != input.named_parameters.end() && !sample->second.IsNull()) {
+		auto value = sample->second.GetValue<int64_t>();
+		if (value < 1) {
+			throw BinderException("row_group_sample must be at least 1");
+		}
+		result->row_group_sample = NumericCast<idx_t>(value);
+	}
+	return std::move(result);
+}
+
+void CollectProfileRows(const MetadataByteProfile &profile, vector<MetadataBytesRow> &rows) {
+	for (idx_t i = 0; i < profile.nodes.size(); i++) {
+		auto &node = profile.nodes[i];
+		MetadataBytesRow row;
+		row.root = profile.RootName(i);
+		row.path = profile.Path(i);
+		row.depth = profile.Depth(i);
+		row.bytes = node.bytes;
+		row.occurrences = node.count;
+		rows.push_back(std::move(row));
+	}
+}
+
+unique_ptr<GlobalTableFunctionState> MetadataBytesInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto &bind_data = input.bind_data->Cast<MetadataBytesBindData>();
+	auto result = make_uniq<MetadataBytesState>();
+	result->row_group_sample = bind_data.row_group_sample;
+	auto &catalog = Catalog::GetCatalog(context, bind_data.db_name);
+	auto &attached = catalog.GetAttached();
+	if (attached.IsSystem() || attached.IsTemporary() || catalog.InMemory()) {
+		throw BinderException("Database \"%s\" does not have storage", bind_data.db_name.GetIdentifierName());
+	}
+	auto &storage = attached.GetStorageManager();
+	auto &block_manager = storage.GetBlockManager();
+	auto &metadata_manager = block_manager.GetMetadataManager();
+
+	// the catalog, profiled while the database was loaded
+	if (storage.debug_catalog_profile) {
+		CollectProfileRows(*storage.debug_catalog_profile, result->rows);
+	}
+
+	MetadataByteProfile profile;
+	// the free list: a raw format, sized from its counts
+	auto &sf_block_manager = block_manager.Cast<SingleFileBlockManager>();
+	MetaBlockPointer free_pointer(sf_block_manager.GetFreeListId(), 0);
+	if (free_pointer.IsValid()) {
+		MetadataReader reader(metadata_manager, free_pointer);
+		auto free_count = reader.Read<uint64_t>();
+		for (idx_t i = 0; i < free_count; i++) {
+			reader.Read<block_id_t>();
+		}
+		auto multi_use_count = reader.Read<uint64_t>();
+		for (idx_t i = 0; i < multi_use_count; i++) {
+			reader.Read<block_id_t>();
+			reader.Read<uint32_t>();
+		}
+		auto metadata_block_count = reader.Read<uint64_t>();
+		profile.SetRoot("free_list");
+		profile.AddManual("free_block_ids", sizeof(uint64_t) + free_count * sizeof(block_id_t), free_count);
+		profile.AddManual("multi_use_block_counts",
+		                  sizeof(uint64_t) + multi_use_count * (sizeof(block_id_t) + sizeof(uint32_t)), multi_use_count);
+		profile.AddManual("metadata_block_masks",
+		                  sizeof(uint64_t) + metadata_block_count * (sizeof(block_id_t) + sizeof(idx_t)),
+		                  metadata_block_count);
+		profile.AddItem(reader.GetBytesRead() + metadata_block_count * (sizeof(block_id_t) + sizeof(idx_t)));
+	}
+
+	vector<reference<DuckTableEntry>> tables;
+	catalog.ScanSchemas(context, [&](SchemaCatalogEntry &schema) {
+		schema.Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+			if (entry.type != CatalogType::TABLE_ENTRY) {
+				return;
+			}
+			auto &table = entry.Cast<TableCatalogEntry>();
+			if (table.IsDuckTable()) {
+				tables.push_back(table.Cast<DuckTableEntry>());
+			}
+		});
+	});
+
+	CompressionInfo compression_info(block_manager);
+	for (auto &table_ref : tables) {
+		auto &table = table_ref.get();
+		auto &data_table = table.GetStorage();
+		auto &collection = *data_table.GetRowGroupCollection();
+		auto pointer = collection.GetMetadataPointer();
+		if (!pointer.IsValid()) {
+			continue;
+		}
+		auto &info = *data_table.GetDataTableInfo();
+		auto &types = collection.GetTypes();
+		auto &db_catalog = info.GetDB().GetCatalog();
+
+		// table statistics and the row group count
+		MetadataReader reader(metadata_manager, pointer);
+		profile.SetReader(reader);
+		profile.SetRoot("table_stats");
+		auto bound_info = Binder::BindCreateTableCheckpoint(table.GetInfo(), table.schema);
+		auto &columns = bound_info->Base().columns;
+		{
+			BinaryDeserializer stats_deserializer(reader);
+			stats_deserializer.SetObserver(profile);
+			stats_deserializer.Begin();
+			TableStatistics table_stats;
+			table_stats.Deserialize(stats_deserializer, columns);
+			stats_deserializer.End();
+		}
+		auto row_group_count = reader.Read<uint64_t>();
+		profile.AddManual("row_group_count", sizeof(uint64_t));
+		profile.AddItem(reader.GetBytesRead());
+
+		for (idx_t rg_idx = 0; rg_idx < row_group_count; rg_idx++) {
+			// the row group pointer
+			profile.SetReader(reader);
+			profile.SetRoot("row_group_pointer");
+			auto before = reader.GetBytesRead();
+			BinaryDeserializer rg_deserializer(reader);
+			rg_deserializer.SetObserver(profile);
+			rg_deserializer.Begin();
+			auto row_group_pointer = RowGroup::Deserialize(rg_deserializer);
+			rg_deserializer.End();
+			profile.AddItem(reader.GetBytesRead() - before);
+			if (rg_idx % bind_data.row_group_sample != 0) {
+				continue;
+			}
+
+			// the deletes
+			if (!row_group_pointer.deletes_pointers.empty()) {
+				auto version_info =
+				    RowVersionManager::Deserialize(row_group_pointer.deletes_pointers[0], metadata_manager);
+				profile.SetRoot("deletes");
+				profile.AddItem(version_info ? version_info->deserialized_bytes : 0);
+			}
+
+			// the column metadata
+			for (idx_t c = 0; c < row_group_pointer.data_pointers.size(); c++) {
+				MetadataReader column_reader(metadata_manager, row_group_pointer.data_pointers[c]);
+				profile.SetReader(column_reader);
+				profile.SetRoot("column:" + LogicalTypeIdToString(types[c].id()));
+				BinaryDeserializer column_deserializer(column_reader);
+				column_deserializer.SetObserver(profile);
+				column_deserializer.Begin();
+				column_deserializer.Set<DatabaseInstance &>(info.GetDB().GetDatabase());
+				column_deserializer.Set<const CompressionInfo &>(compression_info);
+				column_deserializer.Set<const LogicalType &>(types[c]);
+				column_deserializer.Set<Catalog &>(db_catalog);
+				auto persistent_data = PersistentColumnData::Deserialize(column_deserializer);
+				column_deserializer.Unset<Catalog>();
+				column_deserializer.Unset<LogicalType>();
+				column_deserializer.Unset<const CompressionInfo>();
+				column_deserializer.Unset<DatabaseInstance>();
+				column_deserializer.End();
+				profile.AddItem(column_reader.GetBytesRead());
+			}
+		}
+	}
+	CollectProfileRows(profile, result->rows);
+	return std::move(result);
+}
+
+void MetadataBytesFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<MetadataBytesState>();
+	idx_t count = 0;
+	while (state.offset < state.rows.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &row = state.rows[state.offset++];
+		output.data[0].Append(Value(row.root));
+		output.data[1].Append(Value(row.path));
+		output.data[2].Append(Value::BIGINT(NumericCast<int64_t>(row.depth)));
+		output.data[3].Append(Value::BIGINT(NumericCast<int64_t>(row.bytes)));
+		output.data[4].Append(Value::BIGINT(NumericCast<int64_t>(row.occurrences)));
+		output.data[5].Append(Value::BIGINT(NumericCast<int64_t>(state.row_group_sample)));
+		count++;
+	}
+}
+
 } // namespace
 
 void PragmaMetadataLayout::RegisterFunction(BuiltinFunctions &set) {
+	TableFunctionSet metadata_bytes("pragma_metadata_bytes");
+	TableFunction bytes_default({}, MetadataBytesFunction, MetadataBytesBind, MetadataBytesInit);
+	bytes_default.GetSignature().AddKeywordOnly("row_group_sample", LogicalType::BIGINT, Value::BIGINT(1));
+	metadata_bytes.AddFunction(bytes_default);
+	TableFunction bytes_db(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),
+	                       MetadataBytesFunction, MetadataBytesBind, MetadataBytesInit);
+	bytes_db.GetSignature().AddKeywordOnly("row_group_sample", LogicalType::BIGINT, Value::BIGINT(1));
+	metadata_bytes.AddFunction(bytes_db);
+	metadata_bytes.ApplyToFunctions([](TableFunction &function) { function.stability = FunctionStability::VOLATILE; });
+	set.AddFunction(metadata_bytes);
+
 	TableFunctionSet metadata_layout("pragma_metadata_layout");
 	metadata_layout.AddFunction(TableFunction({}, MetadataLayoutFunction, MetadataLayoutBind, MetadataLayoutInit));
 	metadata_layout.AddFunction(TableFunction(FunctionSignature().AddPositionalOnly("database", LogicalType::VARCHAR),

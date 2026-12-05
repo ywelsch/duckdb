@@ -54,6 +54,8 @@ public:
 };
 
 //! StorageManager is responsible for managing the physical storage of a persistent database.
+class MetadataByteProfile;
+
 class StorageManager {
 public:
 	StorageManager(AttachedDatabase &db, string path, AttachOptions &options);
@@ -71,6 +73,7 @@ public:
 	//! Instrumentation: the metadata blocks and bytes of the catalog chain read at load
 	vector<MetaBlockPointer> debug_catalog_pointers;
 	idx_t debug_catalog_bytes = 0;
+	shared_ptr<MetadataByteProfile> debug_catalog_profile;
 
 	static bool TargetAtLeastVersion(StorageVersion version, idx_t target_version);
 	static bool TargetAtLeastVersion(StorageVersion version, StorageVersion target_version);

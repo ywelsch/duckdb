@@ -14,6 +14,7 @@
 
 namespace duckdb {
 class ClientContext;
+class DeserializeObserver;
 
 class BinaryDeserializer : public Deserializer {
 public:
@@ -57,9 +58,15 @@ public:
 		return stream;
 	}
 
+	//! Instrumentation: report property boundaries to an observer
+	void SetObserver(optional_ptr<DeserializeObserver> observer_p) {
+		observer = observer_p;
+	}
+
 private:
 	ReadStream &stream;
 	idx_t nesting_level = 0;
+	optional_ptr<DeserializeObserver> observer;
 
 	// Allow peeking 1 field ahead
 	bool has_buffered_field = false;
