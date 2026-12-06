@@ -5,7 +5,7 @@
 statement ok
 ATTACH '{TEST_DIR}/lazy_load_limit_row_group_pointers.db' AS db (BLOCK_SIZE 16384, ROW_GROUP_SIZE 2048)
 
-# 1,000 row groups of 30 columns: the row group pointers take about 30 metadata blocks of 16 KB
+# 1,000 row groups of 30 columns: the row group pointers take about 70 metadata blocks of 16 KB
 statement ok
 CREATE TABLE db.t AS SELECT
     range + 0 AS c0, (range * 1) % 997 AS c1, range + 2 AS c2, (range * 3) % 997 AS c3, range + 4 AS c4,
@@ -24,18 +24,20 @@ DETACH db
 statement ok
 ATTACH '{TEST_DIR}/lazy_load_limit_row_group_pointers.db' AS db (ROW_GROUP_SIZE 2048)
 
+# metadata blocks count as METADATA, or as BASE_TABLE in older versions
 statement ok
-CREATE TEMPORARY TABLE before_scan AS SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'METADATA'
+CREATE TEMPORARY TABLE before_scan AS
+SELECT sum(memory_usage_bytes) AS bytes FROM duckdb_memory() WHERE tag IN ('METADATA', 'BASE_TABLE')
 
 query I
 SELECT count(*) FROM (FROM db.t LIMIT 5)
 ----
 5
 
-# loading every row group pointer would add about 500 KB of metadata
+# loading every row group pointer would add about 1 MB of metadata
 query I
-SELECT (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'METADATA') - (SELECT bytes FROM before_scan)
-    < 128 * 1024
+SELECT (SELECT sum(memory_usage_bytes) FROM duckdb_memory() WHERE tag IN ('METADATA', 'BASE_TABLE'))
+    - (SELECT bytes FROM before_scan) < 128 * 1024
 ----
 true
 
