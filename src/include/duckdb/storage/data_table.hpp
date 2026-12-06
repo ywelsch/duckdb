@@ -242,7 +242,8 @@ public:
 	idx_t GetTotalRows() const;
 	idx_t GetNextRowId() const;
 	idx_t GetRowGroupCount() const;
-	idx_t GetRowGroupCountWithLocalStorage(ClientContext &context);
+	//! The number of row groups, including the transaction-local ones, without loading the ones still on disk
+	idx_t GetRowGroupCountWithoutLoading(ClientContext &context);
 
 	vector<ColumnSegmentInfo>
 	GetColumnSegmentInfo(const QueryContext &context,

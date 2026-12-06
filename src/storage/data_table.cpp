@@ -1651,13 +1651,14 @@ idx_t DataTable::GetRowGroupCount() const {
 	return row_groups->GetRowGroupCount();
 }
 
-idx_t DataTable::GetRowGroupCountWithLocalStorage(ClientContext &context) {
+idx_t DataTable::GetRowGroupCountWithoutLoading(ClientContext &context) {
 	auto &local_storage = LocalStorage::Get(context, db);
 	auto storage = local_storage.GetStorage(*this);
 	if (!storage) {
-		return GetRowGroupCount();
+		return row_groups->GetRowGroupCountWithoutLoading();
 	}
-	return GetRowGroupCount() + storage->GetCollection().GetRowGroupCount();
+	// transaction-local row groups are in memory: counting them loads nothing
+	return row_groups->GetRowGroupCountWithoutLoading() + storage->GetCollection().GetRowGroupCount();
 }
 
 //===--------------------------------------------------------------------===//
