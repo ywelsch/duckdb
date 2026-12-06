@@ -1,0 +1,45 @@
+# name: test/sql/storage/lazy_load/lazy_load_limit_row_group_pointers.test_slow
+# description: A scan that stops early loads only the row group pointers it reaches
+# group: [lazy_load]
+
+statement ok
+ATTACH '{TEST_DIR}/lazy_load_limit_row_group_pointers.db' AS db (BLOCK_SIZE 16384, ROW_GROUP_SIZE 2048)
+
+# 1,000 row groups of 30 columns: the row group pointers take about 30 metadata blocks of 16 KB
+statement ok
+CREATE TABLE db.t AS SELECT
+    range + 0 AS c0, (range * 1) % 997 AS c1, range + 2 AS c2, (range * 3) % 997 AS c3, range + 4 AS c4,
+    (range * 5) % 997 AS c5, range + 6 AS c6, (range * 7) % 997 AS c7, range + 8 AS c8,
+    (range * 9) % 997 AS c9, range + 10 AS c10, (range * 11) % 997 AS c11, range + 12 AS c12,
+    (range * 13) % 997 AS c13, range + 14 AS c14, (range * 15) % 997 AS c15, range + 16 AS c16,
+    (range * 17) % 997 AS c17, range + 18 AS c18, (range * 19) % 997 AS c19, range + 20 AS c20,
+    (range * 21) % 997 AS c21, range + 22 AS c22, (range * 23) % 997 AS c23, range + 24 AS c24,
+    (range * 25) % 997 AS c25, range + 26 AS c26, (range * 27) % 997 AS c27, range + 28 AS c28,
+    (range * 29) % 997 AS c29
+FROM range(2048000)
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/lazy_load_limit_row_group_pointers.db' AS db (ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE TEMPORARY TABLE before_scan AS SELECT memory_usage_bytes AS bytes FROM duckdb_memory() WHERE tag = 'METADATA'
+
+query I
+SELECT count(*) FROM (FROM db.t LIMIT 5)
+----
+5
+
+# loading every row group pointer would add about 500 KB of metadata
+query I
+SELECT (SELECT memory_usage_bytes FROM duckdb_memory() WHERE tag = 'METADATA') - (SELECT bytes FROM before_scan)
+    < 128 * 1024
+----
+true
+
+query II
+SELECT count(*) = 2048000, sum(c1) = (SELECT sum(range % 997) FROM range(2048000)) FROM db.t
+----
+true	true

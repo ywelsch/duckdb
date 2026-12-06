@@ -123,6 +123,10 @@ idx_t RowGroupSegmentTree::GetRowGroupCountWithoutLoading() const {
 	return loaded + (max_row_group - current_row_group);
 }
 
+bool RowGroupSegmentTree::AllRowGroupsLoaded(SegmentLock &l) const {
+	return finished_loading || current_row_group >= max_row_group;
+}
+
 optional<LoadedSegment<RowGroup>> RowGroupSegmentTree::LoadSegment() const {
 	if (current_row_group >= max_row_group) {
 		reader.reset();
@@ -377,9 +381,14 @@ void RowGroupCollection::InitializeParallelScan(ParallelCollectionScanState &sta
 	state.claim_nodes.clear();
 	if (state.claim_mode == ParallelScanClaimMode::ATOMIC) {
 		auto l = state.row_groups->Lock();
-		state.claim_nodes.reserve(state.row_groups->GetSegmentCount(l));
-		for (auto &node : state.row_groups->ReferenceLoadedSegmentsMutable(l)) {
-			state.claim_nodes.emplace_back(*node);
+		if (state.row_groups->AllRowGroupsLoaded(l)) {
+			state.claim_nodes.reserve(state.row_groups->GetLoadedSegmentCount(l));
+			for (auto &node : state.row_groups->ReferenceLoadedSegmentsMutable(l)) {
+				state.claim_nodes.emplace_back(*node);
+			}
+		} else {
+			// claiming atomically needs every row group, so a scan of row groups still on disk loads them as it goes
+			state.claim_mode = ParallelScanClaimMode::LOCKED;
 		}
 	}
 	if (state.reorderer) {
