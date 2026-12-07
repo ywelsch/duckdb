@@ -21,6 +21,7 @@ class TableStatistics;
 class SingleFileCheckpointWriter;
 class RowGroupCollection;
 class PendingPublication;
+class MetadataReader;
 struct RowGroupPointer;
 
 //! The table data writer is responsible for writing the data of a table to storage.
@@ -48,6 +49,12 @@ public:
 	virtual unique_ptr<TableIndexWriter> GetTableIndexWriter(StorageVersion version) = 0;
 
 	virtual void AddRowGroup(RowGroupPointer &&row_group_pointer, unique_ptr<RowGroupWriter> writer);
+	//! Whether the header of an unchanged table is written again, from the row group pointers added next
+	virtual bool RewriteUnchangedTableHeader(MetaBlockPointer pointer,
+	                                         const vector<MetaBlockPointer> &metadata_pointers,
+	                                         bool computed_metadata_blocks) {
+		return false;
+	}
 	//! Called with the number of row groups whose metadata of each column the checkpoint writes, before it writes any
 	virtual void PrepareColumnMetadata(const vector<idx_t> &written_row_groups) {
 	}
@@ -115,6 +122,8 @@ public:
 public:
 	void WriteUnchangedTable(MetaBlockPointer pointer, const vector<MetaBlockPointer> &metadata_pointers,
 	                         idx_t total_rows, idx_t next_row_id) override;
+	bool RewriteUnchangedTableHeader(MetaBlockPointer pointer, const vector<MetaBlockPointer> &metadata_pointers,
+	                                 bool computed_metadata_blocks) override;
 	void FinalizeTable(const TableStatistics &global_stats, DataTableInfo &info, RowGroupCollection &collection,
 	                   const vector<shared_ptr<const IndexStorageInfo>> &index_infos, Serializer &serializer) override;
 
@@ -151,8 +160,8 @@ private:
 	//! Writes the statistics and row group pointers of the table, and returns where they start
 	MetaBlockPointer WriteTableHeader(const TableStatistics &stats, vector<RowGroupPointer> &pointers,
 	                                  RowGroupCollection &collection, Serializer &serializer);
-	//! Checks that the row group pointers read from disk describe the row groups in memory
-	static void VerifyRelocatedHeader(RowGroupCollection &collection, const vector<RowGroupPointer> &pointers);
+	//! Checks that the header on disk describes the same row groups as the pointers from memory
+	void VerifyRewrittenHeader(MetadataReader &reader, idx_t row_group_count, RowGroupCollection &collection) const;
 
 private:
 	SingleFileCheckpointWriter &checkpoint_manager;
@@ -166,8 +175,8 @@ private:
 	optional_idx existing_rows;
 	optional_idx existing_next_row_id;
 	vector<MetaBlockPointer> existing_pointers;
-	//! Whether the header of the unchanged table is written again, as it sits outside the blocks that loading reads
-	bool relocate_header = false;
+	//! Whether the header of the unchanged table is written again
+	bool rewrite_header = false;
 };
 
 } // namespace duckdb

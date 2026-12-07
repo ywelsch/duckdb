@@ -173,6 +173,12 @@ public:
 	const vector<MetaBlockPointer> &GetColumnStartPointers() const;
 
 	vector<MetaBlockPointer> GetExtraMetadataBlockPointers() const;
+	//! Whether a checkpoint computed the per-column metadata block lists, which are not on disk yet
+	bool HasComputedMetadataBlocks() const {
+		return computed_metadata_blocks;
+	}
+	//! Marks the metadata of the unchanged row group as still in use and returns its pointer
+	RowGroupPointer ReuseMetadata(RowGroupWriter &writer, idx_t row_group_start);
 
 	BlockManager &GetBlockManager() const;
 	DataTableInfo &GetTableInfo() const;
@@ -366,6 +372,7 @@ private:
 	vector<idx_t> extra_metadata_blocks;
 	bool has_per_column_metadata_blocks = false;
 	PerColumnMetadataBlocks per_column_metadata_blocks;
+	bool computed_metadata_blocks = false;
 	atomic<idx_t> allocation_size;
 	//! Append cursor, retained between appends and moved when appending to the next row group
 	unique_ptr<SuballocationBlock> transient;

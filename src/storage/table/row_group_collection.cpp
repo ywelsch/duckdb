@@ -1932,18 +1932,36 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		}
 		if (!table_has_changes) {
 			// table is unmodified and already exists on disk
-			// we can directly re-use the metadata pointer
+			idx_t computed_row_groups = 0;
+			for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
+				if (checkpoint_state.GetSegment(segment_idx)->GetNode().HasComputedMetadataBlocks()) {
+					computed_row_groups++;
+				}
+			}
+			// the header is either kept, or written again from the row groups in memory
+			auto rewrite_header =
+			    row_groups->AllRowGroupsLoaded() &&
+			    writer.RewriteUnchangedTableHeader(metadata_pointer, metadata_pointers, computed_row_groups > 0);
+			if (computed_row_groups > 0 || rewrite_header) {
+				DUCKDB_LOG(writer.GetDatabase(), CheckpointLogType, GetAttached(), *info, computed_row_groups,
+				           rewrite_header);
+			}
 			// mark all blocks associated with row groups as still being in-use
 			auto &metadata_manager = writer.GetMetadataManager();
 			for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
 				auto entry = checkpoint_state.GetSegment(segment_idx);
 				auto &row_group = entry->GetNode();
-				metadata_manager.ClearModifiedBlocks(row_group.GetColumnStartPointers());
 				D_ASSERT(checkpoint_state.write_data[segment_idx].write_action ==
 				         RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA);
+				auto row_group_writer = checkpoint_state.writer.GetRowGroupWriter();
+				if (rewrite_header) {
+					auto pointer = row_group.ReuseMetadata(*row_group_writer, entry->GetRowStart());
+					writer.AddRowGroup(std::move(pointer), std::move(row_group_writer));
+					continue;
+				}
+				metadata_manager.ClearModifiedBlocks(row_group.GetColumnStartPointers());
 				vector<MetaBlockPointer> extra_metadata_block_pointers = row_group.GetExtraMetadataBlockPointers();
 				metadata_manager.ClearModifiedBlocks(extra_metadata_block_pointers);
-				auto row_group_writer = checkpoint_state.writer.GetRowGroupWriter();
 				row_group.CheckpointDeletes(*row_group_writer);
 			}
 			// the totals as of the snapshot: rows appended since stay in the WAL

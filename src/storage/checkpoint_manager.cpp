@@ -143,10 +143,11 @@ MetadataManager &SingleFileCheckpointWriter::GetMetadataManager() {
 }
 
 bool SingleFileCheckpointWriter::ReserveHeaderRelocation(idx_t sub_blocks) {
-	if (sub_blocks > header_relocation_budget) {
+	if (sub_blocks > header_relocation_budget && header_relocation_budget < HEADER_RELOCATION_SUB_BLOCKS) {
 		return false;
 	}
-	header_relocation_budget -= sub_blocks;
+	// a header larger than the whole budget is written again on its own
+	header_relocation_budget -= MinValue(sub_blocks, header_relocation_budget);
 	return true;
 }
 

@@ -173,7 +173,8 @@ public:
 private:
 	//! Retain prepared state until the shared blocks are flushed and publication can run.
 	void AddPendingPublication(unique_ptr<PendingPublication> publication);
-	//! Takes sub-blocks from the budget for writing the headers of unchanged tables again, if enough are left
+	//! Takes sub-blocks from the budget for writing the headers of unchanged tables again, if enough are left or
+	//! the budget is untouched
 	bool ReserveHeaderRelocation(idx_t sub_blocks);
 
 private:
