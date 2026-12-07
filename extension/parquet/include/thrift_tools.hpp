@@ -44,6 +44,7 @@ struct ReadHead {
 		} else {
 			local_buffer = allocator.Allocate(size);
 			handle_group.CopyTo(local_buffer.get(), size);
+			handle_group = FileBufferHandleGroup();
 			buffer_ptr = local_buffer.get();
 		}
 	}
