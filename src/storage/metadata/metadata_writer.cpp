@@ -4,8 +4,10 @@
 
 namespace duckdb {
 
-MetadataWriter::MetadataWriter(MetadataManager &manager, optional_ptr<vector<MetaBlockPointer>> written_pointers_p)
-    : manager(manager), written_pointers(written_pointers_p), capacity(0), offset(0) {
+MetadataWriter::MetadataWriter(MetadataManager &manager, optional_ptr<vector<MetaBlockPointer>> written_pointers_p,
+                               MetadataPool pool_p, bool own_blocks_p)
+    : manager(manager), written_pointers(written_pointers_p), capacity(0), offset(0), pool(pool_p),
+      own_blocks(own_blocks_p), owned_block(INVALID_BLOCK), total_written(0) {
 	D_ASSERT(!written_pointers || written_pointers->empty());
 }
 
@@ -16,6 +18,14 @@ MetadataWriter::~MetadataWriter() {
 	//
 	// Otherwise, we should have explicitly flushed (and thereby nulled the block).
 	D_ASSERT(!block.handle.IsValid() || Exception::UncaughtException());
+	ReleaseOwnedBlock();
+}
+
+void MetadataWriter::ReleaseOwnedBlock() {
+	if (owned_block != INVALID_BLOCK) {
+		manager.ReleaseOwnedBlock(owned_block);
+		owned_block = INVALID_BLOCK;
+	}
 }
 
 BlockPointer MetadataWriter::GetBlockPointer() {
@@ -39,7 +49,10 @@ void MetadataWriter::SetWrittenPointers(optional_ptr<vector<MetaBlockPointer>> w
 }
 
 MetadataHandle MetadataWriter::NextHandle() {
-	return manager.AllocateHandle();
+	if (own_blocks) {
+		return manager.AllocateOwnedHandle(owned_block);
+	}
+	return manager.AllocateHandle(pool);
 }
 
 void MetadataWriter::NextBlock() {
@@ -63,6 +76,7 @@ void MetadataWriter::NextBlock() {
 }
 
 void MetadataWriter::WriteData(const_data_ptr_t buffer, idx_t write_size) {
+	total_written += write_size;
 	while (offset + write_size > capacity) {
 		// we need to make a new block
 		// first copy what we can
@@ -87,9 +101,31 @@ void MetadataWriter::Flush() {
 		memset(Ptr(), 0, capacity - offset);
 	}
 	block.handle.Destroy();
+	ReleaseOwnedBlock();
+}
+
+void MetadataWriter::SetOwnBlocks(bool own_blocks_p) {
+	own_blocks = own_blocks_p;
+	if (!own_blocks) {
+		ReleaseOwnedBlock();
+	}
+}
+
+void MetadataWriter::EndChain() {
+	if (offset < capacity) {
+		memset(Ptr(), 0, capacity - offset);
+		offset = capacity;
+	}
+}
+
+void MetadataWriter::Unpin() {
+	block.handle.Destroy();
 }
 
 data_ptr_t MetadataWriter::BasePtr() {
+	if (!block.handle.IsValid()) {
+		block = manager.Pin(current_pointer);
+	}
 	return block.handle.GetDataMutable() + current_pointer.index * GetManager().GetMetadataBlockSize();
 }
 

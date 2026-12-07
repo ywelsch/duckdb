@@ -123,6 +123,11 @@ idx_t RowGroupSegmentTree::GetRowGroupCountWithoutLoading() const {
 	return loaded + (max_row_group - current_row_group);
 }
 
+bool RowGroupSegmentTree::AllRowGroupsLoaded() const {
+	auto l = Lock();
+	return finished_loading || current_row_group >= max_row_group;
+}
+
 optional<LoadedSegment<RowGroup>> RowGroupSegmentTree::LoadSegment() const {
 	if (current_row_group >= max_row_group) {
 		reader.reset();
@@ -1927,18 +1932,36 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 		}
 		if (!table_has_changes) {
 			// table is unmodified and already exists on disk
-			// we can directly re-use the metadata pointer
+			idx_t computed_row_groups = 0;
+			for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
+				if (checkpoint_state.GetSegment(segment_idx)->GetNode().HasComputedMetadataBlocks()) {
+					computed_row_groups++;
+				}
+			}
+			// the header is either kept, or written again from the row groups in memory
+			auto rewrite_header =
+			    row_groups->AllRowGroupsLoaded() &&
+			    writer.RewriteUnchangedTableHeader(metadata_pointer, metadata_pointers, computed_row_groups > 0);
+			if (computed_row_groups > 0 || rewrite_header) {
+				DUCKDB_LOG(writer.GetDatabase(), CheckpointLogType, GetAttached(), *info, computed_row_groups,
+				           rewrite_header);
+			}
 			// mark all blocks associated with row groups as still being in-use
 			auto &metadata_manager = writer.GetMetadataManager();
 			for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
 				auto entry = checkpoint_state.GetSegment(segment_idx);
 				auto &row_group = entry->GetNode();
-				metadata_manager.ClearModifiedBlocks(row_group.GetColumnStartPointers());
 				D_ASSERT(checkpoint_state.write_data[segment_idx].write_action ==
 				         RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA);
+				auto row_group_writer = checkpoint_state.writer.GetRowGroupWriter();
+				if (rewrite_header) {
+					auto pointer = row_group.ReuseMetadata(*row_group_writer, entry->GetRowStart());
+					writer.AddRowGroup(std::move(pointer), std::move(row_group_writer));
+					continue;
+				}
+				metadata_manager.ClearModifiedBlocks(row_group.GetColumnStartPointers());
 				vector<MetaBlockPointer> extra_metadata_block_pointers = row_group.GetExtraMetadataBlockPointers();
 				metadata_manager.ClearModifiedBlocks(extra_metadata_block_pointers);
-				auto row_group_writer = checkpoint_state.writer.GetRowGroupWriter();
 				row_group.CheckpointDeletes(*row_group_writer);
 			}
 			// the totals as of the snapshot: rows appended since stay in the WAL
@@ -1956,6 +1979,25 @@ CollectionCheckpointResult RowGroupCollection::Checkpoint(TableDataWriter &write
 			                           checkpoint_next_row_id);
 			return CollectionCheckpointResult();
 		}
+	}
+
+	if (Settings::Get<ExperimentalColumnMajorMetadataSetting>(writer.GetDatabase())) {
+		// the number of row groups whose metadata of each column is written decides where the writer puts it
+		vector<idx_t> written_row_groups(types.size(), 0);
+		for (idx_t segment_idx = 0; segment_idx < checkpointed_row_group_count; segment_idx++) {
+			auto &write_data = checkpoint_state.write_data[segment_idx];
+			if (checkpoint_state.SegmentIsDropped(segment_idx) || !checkpoint_state.writers[segment_idx] ||
+			    write_data.write_action == RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA) {
+				continue;
+			}
+			for (idx_t column_idx = 0; column_idx < write_data.states.size() && column_idx < types.size();
+			     column_idx++) {
+				if (write_data.states[column_idx]) {
+					written_row_groups[column_idx]++;
+				}
+			}
+		}
+		writer.PrepareColumnMetadata(written_row_groups);
 	}
 
 	// not all segments have stayed the same - we need to make a new segment tree with the new set of segments

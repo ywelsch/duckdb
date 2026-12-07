@@ -1773,6 +1773,7 @@ RowGroupWriteData RowGroup::WriteToDisk(RowGroupWriter &writer) {
 			}
 			per_column_metadata_blocks = ComputePerColumnMetadataBlocks();
 			has_per_column_metadata_blocks = true;
+			computed_metadata_blocks = true;
 			return result;
 		}
 
@@ -1886,37 +1887,31 @@ void IncrementSegmentStart(PersistentColumnData &data, idx_t start_increment) {
 	}
 }
 
-RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWriter &writer,
-                                     TableStatistics &global_stats, idx_t row_group_start) {
+RowGroupPointer RowGroup::ReuseMetadata(RowGroupWriter &writer, idx_t row_group_start) {
 	RowGroupPointer row_group_pointer;
-
-	auto metadata_manager = writer.GetMetadataManager();
-	// construct the row group pointer and write the column meta data to disk
 	row_group_pointer.row_start = row_group_start;
 	row_group_pointer.tuple_count = count;
+	row_group_pointer.data_pointers = column_pointers;
+	row_group_pointer.has_metadata_blocks = has_metadata_blocks;
+	row_group_pointer.extra_metadata_blocks = extra_metadata_blocks;
+	row_group_pointer.has_per_column_metadata_blocks = has_per_column_metadata_blocks;
+	row_group_pointer.per_column_metadata_blocks = per_column_metadata_blocks;
+	// the pointer goes into a header that is written, which persists computed metadata block lists
+	computed_metadata_blocks = false;
+	auto metadata_manager = writer.GetMetadataManager();
+	if (metadata_manager) {
+		row_group_pointer.deletes_pointers = CheckpointDeletes(writer);
+		metadata_manager->ClearModifiedBlocks(column_pointers);
+		metadata_manager->ClearModifiedBlocks(GetExtraMetadataBlockPointers());
+	}
+	return row_group_pointer;
+}
+
+RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWriter &writer,
+                                     TableStatistics &global_stats, idx_t row_group_start) {
 	if (write_data.write_action == RowGroupWriteAction::REUSE_EXISTING_ROW_GROUP_METADATA) {
 		// we are re-using the previous metadata
-		row_group_pointer.data_pointers = column_pointers;
-		row_group_pointer.has_metadata_blocks = has_metadata_blocks;
-		row_group_pointer.extra_metadata_blocks = extra_metadata_blocks;
-		row_group_pointer.has_per_column_metadata_blocks = has_per_column_metadata_blocks;
-		row_group_pointer.per_column_metadata_blocks = per_column_metadata_blocks;
-		if (metadata_manager) {
-			row_group_pointer.deletes_pointers = CheckpointDeletes(writer);
-
-			vector<MetaBlockPointer> metadata_block_pointers_to_be_cleared;
-			if (has_per_column_metadata_blocks) {
-				per_column_metadata_blocks.ForEachBlock(
-				    [&](idx_t, idx_t block_id) { metadata_block_pointers_to_be_cleared.emplace_back(block_id, 0); });
-			} else {
-				metadata_block_pointers_to_be_cleared.reserve(extra_metadata_blocks.size());
-				for (auto &block_pointer : extra_metadata_blocks) {
-					metadata_block_pointers_to_be_cleared.emplace_back(block_pointer, 0);
-				}
-			}
-			metadata_manager->ClearModifiedBlocks(column_pointers);
-			metadata_manager->ClearModifiedBlocks(metadata_block_pointers_to_be_cleared);
-		}
+		auto row_group_pointer = ReuseMetadata(writer, row_group_start);
 		// merge row group stats into the global stats
 		auto lock = global_stats.GetLock();
 		for (idx_t column_idx = 0; column_idx < GetColumnCount(); column_idx++) {
@@ -1931,6 +1926,10 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 	}
 	// write path: write column metadata to disk (with optional per-column reuse)
 	D_ASSERT(write_data.states.size() == GetColumnCount());
+	RowGroupPointer row_group_pointer;
+	row_group_pointer.row_start = row_group_start;
+	row_group_pointer.tuple_count = count;
+	auto metadata_manager = writer.GetMetadataManager();
 
 	// merge stats
 	{
@@ -1973,7 +1972,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 
 		// track blocks written for this column
 		vector<MetaBlockPointer> col_written_blocks;
-		writer.StartWritingColumns(col_written_blocks);
+		writer.StartWritingColumn(column_idx, col_written_blocks);
 
 		auto &data_writer = writer.GetPayloadWriter();
 		auto pointer = writer.GetMetaBlockPointer();
@@ -1995,7 +1994,7 @@ RowGroupPointer RowGroup::Checkpoint(RowGroupWriteData write_data, RowGroupWrite
 		persistent_data.Serialize(serializer);
 		serializer.End();
 
-		writer.FinishWritingColumns();
+		writer.FinishWritingColumn();
 
 		// collect per-column extra blocks (excluding the start block)
 		vector<idx_t> col_extra_blocks;

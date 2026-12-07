@@ -441,6 +441,13 @@ string CheckpointLogType::ConstructLogMessage(const AttachedDatabase &db, DataTa
 	return CreateLog(db, table, "checkpoint", std::move(map_keys), std::move(map_values));
 }
 
+string CheckpointLogType::ConstructLogMessage(const AttachedDatabase &db, DataTableInfo &table,
+                                              idx_t computed_row_groups, bool rewrite_header) {
+	vector<Value> map_keys = {"computed_row_groups", "rewrite_header"};
+	vector<Value> map_values = {to_string(computed_row_groups), rewrite_header ? "true" : "false"};
+	return CreateLog(db, table, "unchanged_table", std::move(map_keys), std::move(map_values));
+}
+
 //===--------------------------------------------------------------------===//
 // TransactionLogType
 //===--------------------------------------------------------------------===//

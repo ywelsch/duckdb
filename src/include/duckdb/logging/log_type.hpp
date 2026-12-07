@@ -148,6 +148,9 @@ public:
 	//! Checkpoint
 	static string ConstructLogMessage(const AttachedDatabase &db, DataTableInfo &table, idx_t segment_idx,
 	                                  RowGroup &row_group, idx_t row_group_start);
+	//! Header of an unchanged table
+	static string ConstructLogMessage(const AttachedDatabase &db, DataTableInfo &table, idx_t computed_row_groups,
+	                                  bool rewrite_header);
 
 private:
 	static string CreateLog(const AttachedDatabase &db, DataTableInfo &table, const char *op, vector<Value> map_keys,

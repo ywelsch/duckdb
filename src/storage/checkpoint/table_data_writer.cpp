@@ -8,6 +8,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/storage/checkpoint/table_data_reader.hpp"
 #include "duckdb/storage/index_storage_info.hpp"
 #include "duckdb/storage/metadata/metadata_reader.hpp"
+#include "duckdb/storage/table/row_group_segment_tree.hpp"
 #include "duckdb/storage/table/table_index_list.hpp"
 #include "duckdb/storage/table/table_statistics.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -68,9 +70,10 @@ Context &TableDataWriter::GetContext() const {
 }
 
 SingleFileTableDataWriter::SingleFileTableDataWriter(SingleFileCheckpointWriter &checkpoint_manager,
-                                                     TableCatalogEntry &table, MetadataWriter &table_data_writer)
+                                                     TableCatalogEntry &table, MetadataWriter &table_data_writer,
+                                                     MetadataWriter &stats_writer)
     : TableDataWriter(table, checkpoint_manager.GetContext()), checkpoint_manager(checkpoint_manager),
-      table_data_writer(table_data_writer) {
+      table_data_writer(table_data_writer), stats_writer(stats_writer) {
 }
 
 unique_ptr<RowGroupWriter> SingleFileTableDataWriter::GetRowGroupWriter() {
@@ -93,6 +96,162 @@ void SingleFileTableDataWriter::WriteUnchangedTable(MetaBlockPointer pointer,
 	existing_pointers = metadata_pointers;
 	existing_rows = total_rows;
 	existing_next_row_id = next_row_id;
+}
+
+bool SingleFileTableDataWriter::RewriteUnchangedTableHeader(MetaBlockPointer pointer,
+                                                            const vector<MetaBlockPointer> &metadata_pointers,
+                                                            bool computed_metadata_blocks) {
+	if (!Settings::Get<ExperimentalRelocateTableHeadersSetting>(GetDatabase())) {
+		return false;
+	}
+	// written again to move it into the blocks that loading reads, or to persist computed metadata block lists
+	auto &metadata_manager = GetMetadataManager();
+	auto outside_attach_pool = metadata_manager.SeparatesPools() && !metadata_manager.InAttachPool(pointer);
+	if (!outside_attach_pool && !computed_metadata_blocks) {
+		return false;
+	}
+	rewrite_header = checkpoint_manager.ReserveHeaderRelocation(metadata_pointers.size());
+	return rewrite_header;
+}
+
+static vector<pair<idx_t, idx_t>> MetadataBlockList(const RowGroupPointer &pointer) {
+	vector<pair<idx_t, idx_t>> result;
+	pointer.per_column_metadata_blocks.ForEachBlock(
+	    [&](idx_t column_idx, idx_t block_id) { result.emplace_back(column_idx, block_id); });
+	return result;
+}
+
+void SingleFileTableDataWriter::VerifyRewrittenHeader(MetadataReader &reader, idx_t row_group_count,
+                                                      RowGroupCollection &collection) const {
+	if (row_group_count != row_group_pointers.size()) {
+		throw InternalException("An unchanged table has %llu row groups on disk but %llu in memory", row_group_count,
+		                        row_group_pointers.size());
+	}
+	for (idx_t row_group_idx = 0; row_group_idx < row_group_count; row_group_idx++) {
+		BinaryDeserializer deserializer(reader);
+		deserializer.Begin();
+		auto disk = RowGroup::Deserialize(deserializer);
+		deserializer.End();
+		auto &memory = row_group_pointers[row_group_idx];
+		if (disk.row_start != memory.row_start || disk.tuple_count != memory.tuple_count ||
+		    disk.data_pointers != memory.data_pointers || disk.deletes_pointers != memory.deletes_pointers) {
+			throw InternalException("Row group %llu of an unchanged table differs on disk from memory", row_group_idx);
+		}
+		if (memory.has_per_column_metadata_blocks != collection.SupportsPerColumnWrites() ||
+		    (!memory.has_metadata_blocks && !memory.has_per_column_metadata_blocks)) {
+			throw InternalException("Row group %llu of an unchanged table lacks its metadata block lists",
+			                        row_group_idx);
+		}
+		if (disk.has_per_column_metadata_blocks && MetadataBlockList(disk) != MetadataBlockList(memory)) {
+			throw InternalException("Row group %llu of an unchanged table lists other metadata blocks on disk",
+			                        row_group_idx);
+		}
+	}
+}
+
+MetaBlockPointer SingleFileTableDataWriter::WriteTableHeader(const TableStatistics &stats,
+                                                             vector<RowGroupPointer> &pointers,
+                                                             RowGroupCollection &collection, Serializer &serializer) {
+	auto supports_per_column_writes = collection.SupportsPerColumnWrites();
+	// store the current position in the metadata writer: this is where the table's header starts
+	auto pointer = stats_writer.GetMetaBlockPointer();
+	vector<MetaBlockPointer> written_pointers;
+	stats_writer.SetWrittenPointers(written_pointers);
+
+	// Serialize statistics as a single unit
+	BinarySerializer stats_serializer(stats_writer, serializer.GetOptions());
+	stats_serializer.Begin();
+	stats.Serialize(stats_serializer);
+	stats_serializer.End();
+
+	// now start writing the row group pointers to disk
+	stats_writer.Write<uint64_t>(pointers.size());
+	// loading reads only the statistics, so long row group lists go to the default pool or to blocks of their own
+	auto sub_block_size = stats_writer.GetManager().GetMetadataBlockSize();
+	auto own_blocks_size = sub_block_size * MetadataManager::METADATA_BLOCK_COUNT / 2;
+	MemoryStream list_start;
+	bool own_blocks = false;
+	for (auto &row_group_pointer : pointers) {
+		// Each RowGroup is its own unit
+		BinarySerializer row_group_serializer(own_blocks ? static_cast<WriteStream &>(stats_writer) : list_start,
+		                                      serializer.GetOptions());
+		row_group_serializer.Begin();
+		RowGroup::Serialize(row_group_pointer, row_group_serializer, supports_per_column_writes);
+		row_group_serializer.End();
+		if (!own_blocks && list_start.GetPosition() >= own_blocks_size) {
+			own_blocks = true;
+			stats_writer.SetOwnBlocks(true);
+			stats_writer.WriteData(list_start.GetData(), list_start.GetPosition());
+		}
+	}
+	if (own_blocks) {
+		stats_writer.EndChain();
+		stats_writer.SetOwnBlocks(false);
+	} else if (list_start.GetPosition() > sub_block_size) {
+		stats_writer.SetPool(MetadataPool::DEFAULT);
+		stats_writer.WriteData(list_start.GetData(), list_start.GetPosition());
+		stats_writer.EndChain();
+		stats_writer.SetPool(MetadataPool::ATTACH);
+	} else {
+		stats_writer.WriteData(list_start.GetData(), list_start.GetPosition());
+	}
+	stats_writer.SetWrittenPointers(nullptr);
+	collection.FinalizeCheckpoint(pointer, written_pointers);
+	return pointer;
+}
+
+void SingleFileTableDataWriter::PrepareColumnMetadata(const vector<idx_t> &written_row_groups) {
+	D_ASSERT(column_metadata.empty());
+	column_metadata.resize(written_row_groups.size());
+	for (idx_t column_idx = 0; column_idx < written_row_groups.size(); column_idx++) {
+		column_metadata[column_idx].total_row_groups = written_row_groups[column_idx];
+	}
+}
+
+MetadataWriter &SingleFileTableDataWriter::GetColumnMetadataWriter(ColumnMetadataState &column) {
+	if (!column.writer && column.written_row_groups > 0) {
+		// a column whose remaining metadata fills half a metadata block or more gets blocks of its own
+		auto &manager = table_data_writer.GetManager();
+		auto min_bytes = manager.GetMetadataBlockSize() * MetadataManager::METADATA_BLOCK_COUNT / 2;
+		auto remaining = column.total_row_groups - column.written_row_groups;
+		if (column.written_bytes * remaining >= min_bytes * column.written_row_groups) {
+			column.writer = make_uniq<MetadataWriter>(manager, nullptr, MetadataPool::DEFAULT, true);
+		}
+	}
+	return column.writer ? *column.writer : table_data_writer;
+}
+
+MetadataWriter &SingleFileTableDataWriter::StartColumnMetadata(idx_t column_idx) {
+	if (column_idx >= column_metadata.size()) {
+		return table_data_writer;
+	}
+	auto &column = column_metadata[column_idx];
+	auto &writer = GetColumnMetadataWriter(column);
+	column.start_bytes = writer.GetTotalWritten();
+	return writer;
+}
+
+void SingleFileTableDataWriter::FinishColumnMetadata(idx_t column_idx) {
+	if (column_idx >= column_metadata.size()) {
+		return;
+	}
+	auto &column = column_metadata[column_idx];
+	auto &writer = column.writer ? *column.writer : table_data_writer;
+	column.written_bytes += writer.GetTotalWritten() - column.start_bytes;
+	column.written_row_groups++;
+	if (column.writer) {
+		// wide tables have many column writers, so only the one in use keeps its block pinned
+		column.writer->Unpin();
+	}
+}
+
+void SingleFileTableDataWriter::FlushColumnMetadata() {
+	for (auto &column : column_metadata) {
+		if (column.writer) {
+			column.writer->Flush();
+		}
+	}
+	column_metadata.clear();
 }
 
 unique_ptr<TableIndexWriter> SingleFileTableDataWriter::GetTableIndexWriter(StorageVersion version) {
@@ -120,23 +279,12 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 	idx_t total_rows;
 	idx_t next_row_id;
 	auto debug_verify_blocks = Settings::Get<DebugVerifyBlocksSetting>(GetDatabase());
+	FlushColumnMetadata();
+	auto &metadata_manager = checkpoint_manager.GetMetadataManager();
+	// row group pointers that are still to be loaded are read from the header on disk, which must stay
+	D_ASSERT(!rewrite_header || collection.GetRowGroups()->AllRowGroupsLoaded());
 	if (!existing_pointer.IsValid()) {
-		auto supports_per_column_writes = collection.SupportsPerColumnWrites();
-		// write the metadata
-		// store the current position in the metadata writer
-		// this is where the row groups for this table start
-		pointer = table_data_writer.GetMetaBlockPointer();
-		vector<MetaBlockPointer> written_pointers;
-		table_data_writer.SetWrittenPointers(written_pointers);
-
-		// Serialize statistics as a single unit
-		BinarySerializer stats_serializer(table_data_writer, serializer.GetOptions());
-		stats_serializer.Begin();
-		global_stats.Serialize(stats_serializer);
-		stats_serializer.End();
-
-		// now start writing the row group pointers to disk
-		table_data_writer.Write<uint64_t>(row_group_pointers.size());
+		pointer = WriteTableHeader(global_stats, row_group_pointers, collection, serializer);
 		total_rows = 0;
 		next_row_id = 0;
 		for (auto &row_group_pointer : row_group_pointers) {
@@ -145,15 +293,19 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 			if (row_group_end > next_row_id) {
 				next_row_id = row_group_end;
 			}
-
-			// Each RowGroup is its own unit
-			BinarySerializer row_group_serializer(table_data_writer, serializer.GetOptions());
-			row_group_serializer.Begin();
-			RowGroup::Serialize(row_group_pointer, row_group_serializer, supports_per_column_writes);
-			row_group_serializer.End();
 		}
-		table_data_writer.SetWrittenPointers(nullptr);
-		collection.FinalizeCheckpoint(pointer, written_pointers);
+	} else if (rewrite_header) {
+		// the statistics come from the header on disk, which keeps them as they are, the row groups from memory
+		auto bound_info = Binder::BindCreateTableCheckpoint(table.GetInfo(), table.schema);
+		MetadataReader reader(metadata_manager, existing_pointer);
+		TableDataReader data_reader(reader, *bound_info, existing_pointer);
+		data_reader.ReadTableData();
+		if (debug_verify_blocks) {
+			VerifyRewrittenHeader(reader, bound_info->data->row_group_count, collection);
+		}
+		pointer = WriteTableHeader(bound_info->data->table_stats, row_group_pointers, collection, serializer);
+		total_rows = existing_rows.GetIndex();
+		next_row_id = existing_next_row_id.GetIndex();
 	} else {
 		// we have existing metadata and the table is unchanged - write a pointer to the existing metadata
 		pointer = existing_pointer;
@@ -162,7 +314,6 @@ void SingleFileTableDataWriter::FinalizeTable(const TableStatistics &global_stat
 		D_ASSERT(next_row_id >= total_rows);
 
 		// label the blocks as used again to prevent them from being freed
-		auto &metadata_manager = checkpoint_manager.GetMetadataManager();
 		metadata_manager.ClearModifiedBlocks(existing_pointers);
 
 		// verify that existing_pointers indeed corresponds to the metadata blocks
