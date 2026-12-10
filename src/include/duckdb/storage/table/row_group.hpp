@@ -283,6 +283,9 @@ public:
 	ColumnData &GetRawColumnData(const StorageIndex &c) const;
 	ColumnData &GetRawColumnData(storage_t c) const;
 
+	//! Loads all columns, returns false if their persisted metadata cannot be read
+	bool TryLoadColumns();
+
 private:
 	//! Registers prefetch candidates for the next row_count rows, returns false when prefetching is not supported
 	bool RegisterScanIO(CollectionScanState &state, idx_t row_count, PrefetchState &prefetch_state) const;

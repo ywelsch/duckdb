@@ -1580,6 +1580,11 @@ void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkp
 			}
 			// Drop the empty row group. Newer storage versions persist the resulting rowid gap; older storage reaches
 			// this path only when rowids may be densely rewritten.
+			// vacuum is an optimization, so don't fail (and invalidate) the checkpoint on a row group it cannot read
+			if (!row_group.TryLoadColumns()) {
+				state.row_group_counts.emplace_back();
+				continue;
+			}
 			row_group.CommitDrop();
 			checkpoint_state.DropSegment(entry.GetIndex());
 			state.row_group_counts.push_back(row_group_num_rows);
@@ -1615,6 +1620,9 @@ void RowGroupCollection::InitializeVacuumState(CollectionCheckpointState &checkp
 			auto &entry = *checkpoint_state.row_groups.GetSegmentByIndex(NumericCast<int64_t>(segment_idx));
 			auto &row_group = entry.GetNode();
 			D_ASSERT(entry.GetIndex() == segment_idx);
+			if (!row_group.TryLoadColumns()) {
+				break;
+			}
 			row_group.CommitDrop();
 			checkpoint_state.DropSegment(segment_idx);
 		}

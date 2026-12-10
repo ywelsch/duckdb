@@ -121,6 +121,19 @@ vector<shared_ptr<ColumnData>> &RowGroup::GetColumns() {
 	return columns;
 }
 
+bool RowGroup::TryLoadColumns() {
+	try {
+		GetColumns();
+		return true;
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::SERIALIZATION && error.Type() != ExceptionType::DATA_CORRUPTION) {
+			throw;
+		}
+		return false;
+	}
+}
+
 idx_t RowGroup::GetColumnCount() const {
 	return columns.size();
 }
@@ -212,13 +225,14 @@ void RowGroup::LoadColumn(storage_t c) const {
 	auto &types = GetCollection().GetTypes();
 	auto &block_pointer = column_pointers[c];
 	MetadataReader column_data_reader(metadata_manager, block_pointer);
-	this->columns[c] = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
-	is_loaded[c] = true;
-	if (this->columns[c]->count != this->count) {
+	auto column = ColumnData::Deserialize(GetBlockManager(), GetTableInfo(), c, column_data_reader, types[c]);
+	if (column->count != this->count) {
 		throw DataCorruptionException("Corrupted database - loaded column with index %llu, count %llu did "
 		                              "not match count of row group %llu",
-		                              c, this->columns[c]->count.load(), this->count.load());
+		                              c, column->count.load(), this->count.load());
 	}
+	this->columns[c] = std::move(column);
+	is_loaded[c] = true;
 }
 
 void RowGroup::UnloadColumn(storage_t c) {
