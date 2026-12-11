@@ -31,6 +31,12 @@ public:
 		return manager;
 	}
 	void SetWrittenPointers(optional_ptr<vector<MetaBlockPointer>> written_pointers);
+	//! Sets the pool that sub-blocks allocated from now on come from
+	void SetPool(MetadataPool pool_p) {
+		pool = pool_p;
+	}
+	//! Ends the current sub-block, so that what is written next starts in a new one
+	void EndChain();
 
 protected:
 	virtual MetadataHandle NextHandle();

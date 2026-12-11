@@ -90,6 +90,13 @@ void MetadataWriter::Flush() {
 	block.handle.Destroy();
 }
 
+void MetadataWriter::EndChain() {
+	if (offset < capacity) {
+		memset(Ptr(), 0, capacity - offset);
+		offset = capacity;
+	}
+}
+
 data_ptr_t MetadataWriter::BasePtr() {
 	return block.handle.GetDataMutable() + current_pointer.index * GetManager().GetMetadataBlockSize();
 }
