@@ -44,6 +44,8 @@ struct MetadataBlock {
 	idx_t pending_reuse;
 	atomic<bool> dirty;
 	MetadataPool pool;
+	//! Loading read only part of the block, so the table headers in it sit between other metadata
+	bool partly_read;
 
 	void Write(WriteStream &sink);
 	static MetadataBlock Read(ReadStream &source);
@@ -85,6 +87,10 @@ public:
 	void AddAttachPointers(const vector<MetaBlockPointer> &pointers);
 	//! Puts the blocks whose contents loading the database mostly read into the attach pool
 	void ClassifyAttachBlocks();
+	//! Whether the pools use blocks of their own, which they do once there are a few metadata blocks
+	bool SeparatesPools();
+	//! Whether the block of a pointer is one that loading read only part of
+	bool InPartlyReadBlock(MetaBlockPointer pointer);
 	MetadataHandle Pin(const MetadataPointer &pointer);
 
 	MetadataHandle Pin(Context &context, const MetadataPointer &pointer);

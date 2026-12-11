@@ -1,0 +1,64 @@
+# name: test/sql/storage/metadata/metadata_relocate_headers_reads.test_slow
+# description: After one checkpoint, loading a database written before metadata pools reads few metadata blocks
+# group: [metadata]
+
+# debug builds read every row group list when they load a table
+require notdebug
+
+# the logging setting does not survive restarts
+require noforcestorage
+
+statement ok
+SET storage_block_prefetch = 'never'
+
+# written before metadata pools: table headers sit between row group lists and column metadata
+unzip data/storage/metadata_old_layout_v2_0_0.db.gz {TEST_DIR}/metadata_relocate_reads.db
+
+statement ok
+CALL enable_logging('FileSystem')
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_relocate_reads.db' AS db (READ_ONLY)
+
+statement ok
+CALL disable_logging()
+
+query I
+SELECT count(*) BETWEEN 10 AND 30 FROM duckdb_logs_parsed('FileSystem')
+WHERE path LIKE '%metadata_relocate_reads.db' AND op = 'READ' AND bytes::BIGINT = 16384
+----
+true
+
+statement ok
+DETACH db
+
+statement ok
+CALL truncate_duckdb_logs()
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_relocate_reads.db' AS db
+
+statement ok
+CREATE TABLE db.scratch AS SELECT 1 AS i
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+CALL enable_logging('FileSystem')
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_relocate_reads.db' AS db (READ_ONLY)
+
+statement ok
+CALL disable_logging()
+
+# 14 blocks when the checkpoint keeps the headers where they are
+query I
+SELECT count(*) BETWEEN 1 AND 7 FROM duckdb_logs_parsed('FileSystem')
+WHERE path LIKE '%metadata_relocate_reads.db' AND op = 'READ' AND bytes::BIGINT = 16384
+----
+true

@@ -1,0 +1,100 @@
+# name: test/sql/storage/metadata/metadata_relocate_headers_abort.test_slow
+# description: A checkpoint that wrote unchanged tables' headers again and aborted before its header loses nothing
+# group: [metadata]
+
+load {TEST_DIR}/metadata_relocate_abort_main.db
+
+unzip data/storage/metadata_old_layout_v1_0_0.db.gz {TEST_DIR}/metadata_relocate_abort.db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_relocate_abort.db' AS db
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+SET debug_checkpoint_abort = 'before_header'
+
+statement ok
+CREATE TABLE db.scratch AS SELECT 1 AS i
+
+statement error
+CHECKPOINT db
+----
+Checkpoint aborted before header write
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_relocate_abort.db' AS db
+
+statement ok
+CREATE TABLE sums(c BIGINT, si HUGEINT, sa HUGEINT, ss HUGEINT)
+
+loop t 0 40
+
+statement ok
+INSERT INTO sums SELECT count(*), sum(i), sum(a), sum(length(s)) FROM db.small{t}
+
+endloop
+
+query IIII
+SELECT sum(c), sum(si), sum(sa), sum(ss) FROM sums
+----
+7880	1038740	349555	27658
+
+query II
+SELECT (SELECT count(*) FROM db.wide0) + (SELECT count(*) FROM db.wide1) + (SELECT count(*) FROM db.wide2),
+       (SELECT sum(i) FROM db.scratch)
+----
+258048	1
+
+statement ok
+SET debug_verify_blocks = true
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown
+
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+statement ok
+RESET debug_checkpoint_abort
+
+statement ok
+UPDATE db.scratch SET i = i + 1
+
+statement ok
+CHECKPOINT db
+
+restart
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_relocate_abort.db' AS db
+
+statement ok
+DELETE FROM sums
+
+loop t 0 40
+
+statement ok
+INSERT INTO sums SELECT count(*), sum(i), sum(a), sum(length(s)) FROM db.small{t}
+
+endloop
+
+query IIII
+SELECT sum(c), sum(si), sum(sa), sum(ss) FROM sums
+----
+7880	1038740	349555	27658
+
+query II
+SELECT (SELECT count(*) FROM db.wide0) + (SELECT count(*) FROM db.wide1) + (SELECT count(*) FROM db.wide2),
+       (SELECT sum(i) FROM db.scratch)
+----
+258048	2

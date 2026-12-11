@@ -18,16 +18,18 @@ DatabaseInstance &MetadataManager::GetDatabase() {
 	return buffer_manager.GetDatabase();
 }
 
-MetadataBlock::MetadataBlock() : block_id(INVALID_BLOCK), pending_reuse(0), dirty(false), pool(MetadataPool::DEFAULT) {
+MetadataBlock::MetadataBlock()
+    : block_id(INVALID_BLOCK), pending_reuse(0), dirty(false), pool(MetadataPool::DEFAULT), partly_read(false) {
 }
 
 MetadataBlock::MetadataBlock(MetadataBlock &&other) noexcept
-    : pending_reuse(0), dirty(false), pool(MetadataPool::DEFAULT) {
+    : pending_reuse(0), dirty(false), pool(MetadataPool::DEFAULT), partly_read(false) {
 	std::swap(block, other.block);
 	std::swap(block_id, other.block_id);
 	std::swap(free_blocks, other.free_blocks);
 	std::swap(pending_reuse, other.pending_reuse);
 	std::swap(pool, other.pool);
+	std::swap(partly_read, other.partly_read);
 	auto dirty_val = dirty.load();
 	dirty = other.dirty.load();
 	other.dirty = dirty_val;
@@ -38,6 +40,7 @@ MetadataBlock &MetadataBlock::operator=(MetadataBlock &&other) noexcept {
 	std::swap(block_id, other.block_id);
 	std::swap(free_blocks, other.free_blocks);
 	std::swap(pending_reuse, other.pending_reuse);
+	std::swap(partly_read, other.partly_read);
 	std::swap(pool, other.pool);
 	auto dirty_val = dirty.load();
 	dirty = other.dirty.load();
@@ -231,8 +234,21 @@ void MetadataManager::ClassifyAttachBlocks() {
 			RemoveFreeSpace(block);
 			block.pool = MetadataPool::ATTACH;
 			UpdateFreeSpace(block);
+		} else {
+			block.partly_read = true;
 		}
 	}
+}
+
+bool MetadataManager::SeparatesPools() {
+	lock_guard<mutex> guard(block_lock);
+	return blocks.size() >= METADATA_POOL_MIN_BLOCKS;
+}
+
+bool MetadataManager::InPartlyReadBlock(MetaBlockPointer pointer) {
+	lock_guard<mutex> guard(block_lock);
+	auto entry = blocks.find(pointer.GetBlockId());
+	return entry != blocks.end() && entry->second.partly_read;
 }
 
 void MetadataManager::AddBlock(unique_lock<mutex> &block_lock, MetadataBlock new_block, bool if_exists) {
