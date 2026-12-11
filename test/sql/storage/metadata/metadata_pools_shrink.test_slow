@@ -1,0 +1,59 @@
+# name: test/sql/storage/metadata/metadata_pools_shrink.test_slow
+# description: Metadata written after a table moves down when that table is dropped, so the file can shrink
+# group: [metadata]
+
+# checkpoints happen only where the test asks for them
+statement ok
+SET checkpoint_threshold = '1GB'
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_pools_shrink.db' AS db (BLOCK_SIZE 16384)
+
+loop i 0 300
+
+statement ok
+CREATE TABLE db.small{i} AS SELECT range AS id, range % 7 AS a FROM range(({i} % 50) * 40)
+
+endloop
+
+statement ok
+CHECKPOINT db
+
+statement ok
+CREATE TABLE db.big AS SELECT range AS i, hash(range) AS h FROM range(2000000)
+
+statement ok
+UPDATE db.small0 SET a = a + 1
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_pools_shrink.db' AS db
+
+statement ok
+DROP TABLE db.big
+
+statement ok
+CHECKPOINT db
+
+statement ok
+UPDATE db.small1 SET a = a + 1
+
+statement ok
+CHECKPOINT db
+
+statement ok
+UPDATE db.small2 SET a = a + 1
+
+statement ok
+CHECKPOINT db
+
+# the dropped table took about 2,000 blocks
+query I
+SELECT total_blocks < 1000 FROM pragma_database_size() WHERE database_name = 'db'
+----
+true

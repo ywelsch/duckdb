@@ -72,7 +72,7 @@ MetadataHandle MetadataManager::AllocateHandle(MetadataPool pool) {
 	if (shared_pools) {
 		pool = MetadataPool::DEFAULT;
 	}
-	// take the lowest block of the pool with free space
+	// take the lowest block of the pool with free space, unless a new block would have a lower id
 	block_id_t free_block = INVALID_BLOCK;
 	for (idx_t p = 0; p < METADATA_POOL_COUNT; p++) {
 		auto &pool_blocks = blocks_with_free_space[p];
@@ -84,8 +84,7 @@ MetadataHandle MetadataManager::AllocateHandle(MetadataPool pool) {
 		}
 	}
 	guard.unlock();
-	// a separate pool fills its own blocks before it takes a new block, even one with a lower id
-	if (free_block == INVALID_BLOCK || (shared_pools && free_block > PeekNextBlockId())) {
+	if (free_block == INVALID_BLOCK || free_block > PeekNextBlockId()) {
 		free_block = AllocateNewBlock(guard, pool);
 	} else {
 		guard.lock();
