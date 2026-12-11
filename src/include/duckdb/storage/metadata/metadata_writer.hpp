@@ -15,8 +15,8 @@ namespace duckdb {
 
 class MetadataWriter : public WriteStream {
 public:
-	explicit MetadataWriter(MetadataManager &manager,
-	                        optional_ptr<vector<MetaBlockPointer>> written_pointers = nullptr);
+	explicit MetadataWriter(MetadataManager &manager, optional_ptr<vector<MetaBlockPointer>> written_pointers = nullptr,
+	                        MetadataPool pool = MetadataPool::DEFAULT);
 	MetadataWriter(const MetadataWriter &) = delete;
 	MetadataWriter &operator=(const MetadataWriter &) = delete;
 	~MetadataWriter() override;
@@ -31,6 +31,12 @@ public:
 		return manager;
 	}
 	void SetWrittenPointers(optional_ptr<vector<MetaBlockPointer>> written_pointers);
+	//! Sets the pool that sub-blocks allocated from now on come from
+	void SetPool(MetadataPool pool_p) {
+		pool = pool_p;
+	}
+	//! Ends the current sub-block, so that what is written next starts in a new one
+	void EndChain();
 
 protected:
 	virtual MetadataHandle NextHandle();
@@ -48,6 +54,8 @@ private:
 	optional_ptr<vector<MetaBlockPointer>> written_pointers;
 	idx_t capacity;
 	idx_t offset;
+	//! The pool new sub-blocks come from
+	MetadataPool pool;
 };
 
 } // namespace duckdb

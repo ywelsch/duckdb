@@ -173,12 +173,16 @@ public:
 private:
 	//! Retain prepared state until the shared blocks are flushed and publication can run.
 	void AddPendingPublication(unique_ptr<PendingPublication> publication);
+	//! Takes sub-blocks from the budget for writing the headers of unchanged tables again, if enough are left
+	bool ReserveHeaderRelocation(idx_t sub_blocks);
 
 private:
 	//! The metadata writer is responsible for writing schema information
 	unique_ptr<MetadataWriter> metadata_writer;
 	//! The table data writer is responsible for writing the DataPointers used by the table chunks
 	unique_ptr<MetadataWriter> table_metadata_writer;
+	//! Writes the table statistics and row group pointers apart from the DataPointers
+	unique_ptr<MetadataWriter> table_stats_writer;
 	//! Because this is single-file storage, we can share partial blocks across
 	//! an entire checkpoint.
 	PartialBlockManager partial_block_manager;
@@ -188,6 +192,8 @@ private:
 	unordered_map<block_id_t, idx_t> verify_block_usage_count;
 	//! Owns prepared state in publication order.
 	vector<unique_ptr<PendingPublication>> pending_publications;
+	//! The sub-blocks of headers of unchanged tables this checkpoint may still write again
+	idx_t header_relocation_budget = 0;
 };
 
 } // namespace duckdb

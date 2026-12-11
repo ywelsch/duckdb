@@ -1,0 +1,92 @@
+# name: test/sql/storage/metadata/metadata_attach_pool.test_slow
+# description: Loading a database reads few metadata blocks, also after checkpoints rewrote the row group lists of growing tables
+# group: [metadata]
+
+# debug builds read every row group list when they load a table
+require notdebug
+
+# the logging setting does not survive restarts
+require noforcestorage
+
+statement ok
+SET storage_block_prefetch = 'never'
+
+# checkpoints place blocks in the same order on every run
+statement ok
+SET threads = 1
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_attach_pool.db' AS db (BLOCK_SIZE 262144, ROW_GROUP_SIZE 2048)
+
+loop t 0 3
+
+statement ok
+CREATE TABLE db.wide{t} AS
+SELECT range AS id, 0 AS c0, 1 AS c1, 2 AS c2, 3 AS c3, 4 AS c4, 5 AS c5, 6 AS c6, 7 AS c7, 8 AS c8, 9 AS c9, 10 AS c10, 11 AS
+       c11, 12 AS c12, 13 AS c13, 14 AS c14, 15 AS c15, 16 AS c16, 17 AS c17, 18 AS c18, 19 AS c19, 20 AS c20,
+       21 AS c21, 22 AS c22, 23 AS c23, 24 AS c24, 25 AS c25, 26 AS c26, 27 AS c27, 28 AS c28, 29 AS c29, 30
+       AS c30, 31 AS c31, 32 AS c32, 33 AS c33, 34 AS c34, 35 AS c35, 36 AS c36, 37 AS c37, 38 AS c38, 39 AS
+       c39, 40 AS c40, 41 AS c41, 42 AS c42, 43 AS c43, 44 AS c44, 45 AS c45, 46 AS c46, 47 AS c47, 48 AS c48,
+       49 AS c49, 50 AS c50, 51 AS c51, 52 AS c52, 53 AS c53, 54 AS c54, 55 AS c55, 56 AS c56, 57 AS c57, 58
+       AS c58, 59 AS c59
+FROM range(20480)
+
+endloop
+
+loop t 0 40
+
+statement ok
+CREATE TABLE db.small{t} AS SELECT range AS id, range % 13 AS a FROM range({t} * 10)
+
+endloop
+
+statement ok
+DETACH db
+
+# every checkpoint follows an attach, which assigns the metadata blocks that loading reads to the attach pool
+loop r 0 30
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_attach_pool.db' AS db (ROW_GROUP_SIZE 2048)
+
+loop t 0 3
+
+statement ok
+INSERT INTO db.wide{t}
+SELECT range AS id, 0 AS c0, 1 AS c1, 2 AS c2, 3 AS c3, 4 AS c4, 5 AS c5, 6 AS c6, 7 AS c7, 8 AS c8, 9 AS c9, 10 AS c10, 11 AS
+       c11, 12 AS c12, 13 AS c13, 14 AS c14, 15 AS c15, 16 AS c16, 17 AS c17, 18 AS c18, 19 AS c19, 20 AS c20,
+       21 AS c21, 22 AS c22, 23 AS c23, 24 AS c24, 25 AS c25, 26 AS c26, 27 AS c27, 28 AS c28, 29 AS c29, 30
+       AS c30, 31 AS c31, 32 AS c32, 33 AS c33, 34 AS c34, 35 AS c35, 36 AS c36, 37 AS c37, 38 AS c38, 39 AS
+       c39, 40 AS c40, 41 AS c41, 42 AS c42, 43 AS c43, 44 AS c44, 45 AS c45, 46 AS c46, 47 AS c47, 48 AS c48,
+       49 AS c49, 50 AS c50, 51 AS c51, 52 AS c52, 53 AS c53, 54 AS c54, 55 AS c55, 56 AS c56, 57 AS c57, 58
+       AS c58, 59 AS c59
+FROM range(({r} + 1) * 20480, ({r} + 2) * 20480)
+
+endloop
+
+statement ok
+UPDATE db.small{r} SET a = a + 1
+
+statement ok
+CHECKPOINT db
+
+statement ok
+DETACH db
+
+endloop
+
+statement ok
+CALL enable_logging('FileSystem')
+
+statement ok
+ATTACH '{TEST_DIR}/metadata_attach_pool.db' AS db (READ_ONLY)
+
+statement ok
+CALL disable_logging()
+
+# 22 blocks without the attach pool, 8 when it also holds the row group lists
+query I
+SELECT count(*) BETWEEN 1 AND 5 FROM duckdb_logs_parsed('FileSystem')
+WHERE path LIKE '%metadata_attach_pool.db' AND op = 'READ' AND bytes::BIGINT = 262144
+----
+true

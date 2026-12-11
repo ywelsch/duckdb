@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/set.hpp"
 #include "duckdb/storage/block.hpp"
 #include "duckdb/storage/block_manager.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -17,6 +18,15 @@
 namespace duckdb {
 class DatabaseInstance;
 struct MetadataBlockInfo;
+
+//! Which writers a metadata block serves, kept in memory only and derived again when the database loads
+enum class MetadataPool : uint8_t {
+	//! row group metadata and everything else
+	DEFAULT,
+	//! what loading the database reads: the catalog, the table statistics and the free list
+	ATTACH
+};
+static constexpr idx_t METADATA_POOL_COUNT = 2;
 
 struct MetadataBlock {
 	MetadataBlock();
@@ -33,6 +43,9 @@ struct MetadataBlock {
 	//! The blocks that are free on disk but cannot be reused yet, as a mask
 	idx_t pending_reuse;
 	atomic<bool> dirty;
+	MetadataPool pool;
+	//! Loading read only part of the block, so the table headers in it sit between other metadata
+	bool partly_read;
 
 	void Write(WriteStream &sink);
 	static MetadataBlock Read(ReadStream &source);
@@ -68,7 +81,16 @@ public:
 		return buffer_manager;
 	}
 
-	MetadataHandle AllocateHandle();
+	//! Allocates a sub-block, only from blocks of the pool once there are a few metadata blocks
+	MetadataHandle AllocateHandle(MetadataPool pool = MetadataPool::DEFAULT);
+	//! Remembers sub-blocks that loading the database read
+	void AddAttachPointers(const vector<MetaBlockPointer> &pointers);
+	//! Puts the blocks whose contents loading the database mostly read into the attach pool
+	void ClassifyAttachBlocks();
+	//! Whether the pools use blocks of their own, which they do once there are a few metadata blocks
+	bool SeparatesPools();
+	//! Whether the block of a pointer is one that loading read only part of
+	bool InPartlyReadBlock(MetaBlockPointer pointer);
 	MetadataHandle Pin(const MetadataPointer &pointer);
 
 	MetadataHandle Pin(Context &context, const MetadataPointer &pointer);
@@ -111,12 +133,22 @@ protected:
 	mutable mutex block_lock;
 	unordered_map<block_id_t, MetadataBlock> blocks;
 	unordered_map<block_id_t, idx_t> modified_blocks;
+	//! The blocks of each pool that have free sub-blocks, so that allocation can take the lowest one
+	set<block_id_t> blocks_with_free_space[METADATA_POOL_COUNT];
+	//! Sub-blocks read while the database loaded, until ClassifyAttachBlocks
+	vector<MetaBlockPointer> attach_pointers;
 	//! Readers before v1.4.2 resolve the next pointer of a block when they enter it, so for files they can open the
 	//! block a kept block points to must stay a metadata block
 	bool keep_next_blocks = false;
 
 protected:
-	block_id_t AllocateNewBlock(unique_lock<mutex> &block_lock);
+	block_id_t AllocateNewBlock(unique_lock<mutex> &block_lock, MetadataPool pool);
+	//! Updates blocks_with_free_space after the free sub-blocks of a block changed
+	void UpdateFreeSpace(const MetadataBlock &block);
+	//! Removes a block from blocks_with_free_space
+	void RemoveFreeSpace(const MetadataBlock &block);
+	//! Whether blocks_with_free_space matches the blocks, for assertions
+	bool FreeSpaceIsConsistent() const;
 	block_id_t PeekNextBlockId() const;
 	block_id_t GetNextBlockId() const;
 

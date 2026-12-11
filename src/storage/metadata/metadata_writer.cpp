@@ -4,8 +4,9 @@
 
 namespace duckdb {
 
-MetadataWriter::MetadataWriter(MetadataManager &manager, optional_ptr<vector<MetaBlockPointer>> written_pointers_p)
-    : manager(manager), written_pointers(written_pointers_p), capacity(0), offset(0) {
+MetadataWriter::MetadataWriter(MetadataManager &manager, optional_ptr<vector<MetaBlockPointer>> written_pointers_p,
+                               MetadataPool pool_p)
+    : manager(manager), written_pointers(written_pointers_p), capacity(0), offset(0), pool(pool_p) {
 	D_ASSERT(!written_pointers || written_pointers->empty());
 }
 
@@ -39,7 +40,7 @@ void MetadataWriter::SetWrittenPointers(optional_ptr<vector<MetaBlockPointer>> w
 }
 
 MetadataHandle MetadataWriter::NextHandle() {
-	return manager.AllocateHandle();
+	return manager.AllocateHandle(pool);
 }
 
 void MetadataWriter::NextBlock() {
@@ -87,6 +88,13 @@ void MetadataWriter::Flush() {
 		memset(Ptr(), 0, capacity - offset);
 	}
 	block.handle.Destroy();
+}
+
+void MetadataWriter::EndChain() {
+	if (offset < capacity) {
+		memset(Ptr(), 0, capacity - offset);
+		offset = capacity;
+	}
 }
 
 data_ptr_t MetadataWriter::BasePtr() {
