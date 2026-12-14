@@ -461,6 +461,19 @@ void IndexEntry::Retire() {
 	bind_state = IndexBindState::RETIRED;
 }
 
+void IndexEntry::DisownBlocks(BlockIdVisitor &visitor) {
+	auto entry_lock = lock.GetExclusiveLock();
+	if (!owned_index) {
+		return;
+	}
+	if (!owned_index->IsBound()) {
+		owned_index->Cast<UnboundIndex>().DisownBlocks(visitor);
+	} else if (owned_index->GetIndexType() == ART::TYPE_NAME) {
+		owned_index->Cast<ART>().DisownBlocks(visitor);
+	}
+	// any other index type frees its blocks when it is destroyed
+}
+
 unique_ptr<BoundIndex> IndexEntry::Bind(IndexBinder &binder, const vector<LogicalType> &table_types,
                                         bool skip_mismatched_keys) {
 	auto entry_lock = lock.GetExclusiveLock();

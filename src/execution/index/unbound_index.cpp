@@ -62,6 +62,20 @@ void UnboundIndex::ResetStorage() {
 	}
 }
 
+void UnboundIndex::DisownBlocks(BlockIdVisitor &visitor) {
+	if (storage_reclaimed) {
+		return;
+	}
+	storage_reclaimed = true;
+	for (auto &info : storage_info->allocator_infos) {
+		for (auto &block : info.block_pointers) {
+			if (block.IsValid()) {
+				visitor.Visit(block.block_id);
+			}
+		}
+	}
+}
+
 IndexCheckpointResult UnboundIndex::Checkpoint(PartialBlockManager &, StorageVersion) {
 	if (HasBufferedReplays()) {
 		throw InternalException("Cannot checkpoint index %s: it has buffered operations that were not applied",
@@ -76,6 +90,8 @@ unique_ptr<BoundIndex> UnboundIndex::Bind(IndexBinder &binder, const vector<Logi
 	if (!bound_index) {
 		return nullptr;
 	}
+	// the bound index would free the blocks again: only an index with mismatched keys gives them up unbound
+	D_ASSERT(!storage_reclaimed);
 	// The bound index references the blocks of storage_info from here on, but this index keeps owning them until
 	// the buffered rows are replayed, so that a bind that fails during the replay leaves this index intact for a
 	// retry. Destroying the bound index would otherwise free the blocks this index still references.

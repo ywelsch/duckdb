@@ -22,6 +22,7 @@
 
 namespace duckdb {
 
+struct BlockIdVisitor;
 enum class VerifyExistenceType : uint8_t;
 enum class ForeignKeyType : uint8_t;
 
@@ -168,6 +169,8 @@ public:
 	bool HasBufferedReplays() const;
 	//! Destroys the physical index.
 	void Retire();
+	//! Gives up the on-disk blocks of an unbound index or an ART, which stays readable.
+	void DisownBlocks(BlockIdVisitor &visitor);
 	//! Binds the unbound physical index without replacing it (nullptr for skipped mismatched keys).
 	unique_ptr<BoundIndex> Bind(IndexBinder &binder, const vector<LogicalType> &table_types,
 	                            bool skip_mismatched_keys = false);

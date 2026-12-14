@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+struct BlockIdVisitor;
+
 class BoundIndex;
 class ColumnDataCollection;
 class DataChunk;
@@ -87,6 +89,8 @@ public:
 	UnboundIndex(unique_ptr<CreateInfo> create_info, IndexStorageInfo storage_info, TableIOManager &table_io_manager,
 	             AttachedDatabase &db);
 	~UnboundIndex() override;
+	//! Gives up the persistent blocks without freeing them, and visits them once per use.
+	void DisownBlocks(BlockIdVisitor &visitor);
 
 public:
 	void ResetStorage() override;
