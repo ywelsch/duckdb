@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/transaction/transaction.hpp"
-#include "duckdb/catalog/catalog_entry/sequence_catalog_entry.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -120,8 +119,8 @@ private:
 	unique_ptr<StorageLockKey> vacuum_lock;
 	//! Lock for accessing sequence_usage
 	mutex sequence_lock;
-	//! The value of each sequence used in this transaction; undo entries point to it, so never erase or move it
-	reference_map_t<SequenceCatalogEntry, SequenceValue> sequence_usage;
+	//! The value of each sequence used in this transaction, which the sequence's undo entry points to
+	reference_map_t<SequenceCatalogEntry, unique_ptr<SequenceValue>> sequence_usage;
 	//! Lock for the active_locks map
 	mutex active_locks_lock;
 	struct ActiveTableLock {
