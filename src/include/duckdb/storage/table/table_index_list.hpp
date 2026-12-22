@@ -68,7 +68,7 @@ public:
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a table chunk with generated row IDs, using delete and checkpoint indexes where required.
 	ErrorData Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
-	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
+	                 IndexAppendMode append_mode, const ActiveCheckpoint &active_checkpoint);
 	//! Reverts an append to all index entries.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Reverts an append with generated row IDs starting at row_start.
@@ -78,11 +78,15 @@ public:
 	//! Applies a removal or removal rollback to the index entries added before the bound.
 	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                       optional_idx active_checkpoint = optional_idx(),
+	                       const ActiveCheckpoint &active_checkpoint = ActiveCheckpoint(),
 	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
 	                       transaction_t commit_id = 0);
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
+	//! Sets the timestamp of every index entry to the id of the transaction that adds them
+	void SetTimestamps(transaction_t timestamp);
+	//! Moves the timestamps of the index entries from one id to another
+	void UpdateTimestamps(transaction_t old_timestamp, transaction_t new_timestamp);
 	//! Removes an index entry without releasing it: a running checkpoint still writes it until RemoveIndex
 	void DetachIndex(idx_t index_oid);
 	//! Returns the entry matching the index OID.

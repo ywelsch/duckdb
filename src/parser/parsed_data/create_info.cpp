@@ -7,24 +7,10 @@
 
 namespace duckdb {
 
-//! PRIMARY KEY, UNIQUE and FOREIGN KEY constraints are backed by indexes
-static bool HasIndexConstraint(const CreateTableInfo &info) {
-	for (auto &constraint : info.constraints) {
-		if (constraint->type != ConstraintType::NOT_NULL && constraint->type != ConstraintType::CHECK) {
-			return true;
-		}
-	}
-	return false;
-}
-
 DatabaseModificationType CreateInfo::GetModifications() const {
 	switch (type) {
 	case CatalogType::TABLE_ENTRY: {
 		auto &table_info = Cast<CreateTableInfo>();
-		// FIXME: temporary, until tables with indexes run alongside checkpoints as well
-		if (HasIndexConstraint(table_info)) {
-			return DatabaseModificationType::CREATE_CATALOG_ENTRY;
-		}
 		// no checkpoint lock, but like INSERT ... SELECT, CREATE TABLE AS keeps checkpoints from vacuuming meanwhile
 		if (table_info.query) {
 			return DatabaseModificationType::INSERT_DATA;

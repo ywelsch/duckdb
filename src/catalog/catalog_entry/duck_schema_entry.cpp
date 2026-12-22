@@ -215,6 +215,10 @@ bool DuckSchemaEntry::DropEntryInternal(CatalogTransaction transaction, CatalogE
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
 	auto table = make_uniq<DuckTableEntry>(catalog, *this, info);
+	if (transaction.transaction) {
+		// the indexes commit with the table: a checkpoint that started before leaves them alone
+		table->GetStorage().GetDataTableInfo()->GetIndexes().SetTimestamps(transaction.GetTransactionId());
+	}
 	auto &dependencies = info.Base().dependencies;
 
 	vector<unique_ptr<AlterForeignKeyInfo>> fk_arrays;

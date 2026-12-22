@@ -16,6 +16,7 @@
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/enums/row_group_append_mode.hpp"
+#include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 
 namespace duckdb {
 
@@ -161,7 +162,8 @@ public:
 
 	//! Removes the rows from the indexes added before the bound.
 	void RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
-	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx(),
+	                       IndexRemovalType removal_type,
+	                       const ActiveCheckpoint &active_checkpoint = ActiveCheckpoint(),
 	                       VisibilityBound bound = VisibilityBound::IncludingUncommitted(),
 	                       transaction_t commit_id = 0);
 

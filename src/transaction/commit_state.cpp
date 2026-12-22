@@ -174,12 +174,12 @@ void IndexDataRemover::Flush(DataTable &table, row_t *row_numbers, idx_t count) 
 	// set up the row identifiers vector
 	Vector row_identifiers(LogicalType::ROW_TYPE, data_ptr_cast(row_numbers), count);
 
-	auto checkpoint_id = transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
+	auto active_checkpoint = transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
 	// delete the tuples from all the indexes.
 	// If there is any issue with removal, a FatalException must be thrown since there may be a corruption of
 	// data, hence the transaction cannot be guaranteed.
 	try {
-		table.RemoveFromIndexes(context, row_identifiers, count, removal_type, checkpoint_id,
+		table.RemoveFromIndexes(context, row_identifiers, count, removal_type, active_checkpoint,
 		                        VisibilityBound::Before(transaction.commit_id), transaction.commit_id);
 	} catch (std::exception &ex) {
 		throw FatalException(ErrorData(ex).Message());
@@ -328,6 +328,15 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 	}
 }
 
+//! Moves the timestamps of the indexes that a catalog entry adds along with the entry's own
+static void UpdateIndexTimestamps(CatalogEntry &entry, transaction_t old_timestamp, transaction_t new_timestamp) {
+	if (entry.type != CatalogType::TABLE_ENTRY) {
+		return;
+	}
+	auto &table = entry.Cast<DuckTableEntry>();
+	table.GetStorage().GetDataTableInfo()->GetIndexes().UpdateTimestamps(old_timestamp, new_timestamp);
+}
+
 void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commit_info) {
 	switch (type) {
 	case UndoFlags::CATALOG_ENTRY: {
@@ -409,6 +418,7 @@ void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commi
 
 		// Set the timestamp of the catalog entry to the given commit_id, marking it as committed
 		CatalogSet::UpdateTimestamp(old_entry.Parent(), commit_id);
+		UpdateIndexTimestamps(old_entry.Parent(), transaction.GetTransactionId(), commit_id);
 
 		// drop any blocks associated with the catalog entry if possible (e.g. in case of a DROP or ALTER)
 		CommitEntryDrop(old_entry, data + sizeof(CatalogEntry *), commit_info);

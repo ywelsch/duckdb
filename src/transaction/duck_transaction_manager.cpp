@@ -114,8 +114,9 @@ Transaction &DuckTransactionManager::StartTransaction(Context &context, MetaTran
 	return transaction_ref;
 }
 
-void DuckTransactionManager::SetActiveCheckpoint(idx_t checkpoint_id) {
+void DuckTransactionManager::SetActiveCheckpoint(idx_t checkpoint_id, VisibilityBound visibility_bound) {
 	// called under the commit lock: a commit's flush and its commit or revert are entirely before or after this
+	active_checkpoint_bound = visibility_bound;
 	active_checkpoint = checkpoint_id;
 }
 

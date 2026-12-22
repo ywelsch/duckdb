@@ -1129,8 +1129,9 @@ void RowGroupCollection::Update(TransactionData transaction, DuckTableEntry &tab
 }
 
 void RowGroupCollection::RemoveFromIndexes(Context &context, TableIndexList &indexes, Vector &row_identifiers,
-                                           idx_t count, IndexRemovalType removal_type, optional_idx active_checkpoint,
-                                           VisibilityBound bound, transaction_t commit_id) {
+                                           idx_t count, IndexRemovalType removal_type,
+                                           const ActiveCheckpoint &active_checkpoint, VisibilityBound bound,
+                                           transaction_t commit_id) {
 	if (count == 0) {
 		return;
 	}

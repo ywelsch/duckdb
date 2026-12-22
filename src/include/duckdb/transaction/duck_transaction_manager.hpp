@@ -12,6 +12,7 @@
 #include "duckdb/transaction/commit_state.hpp"
 #include "duckdb/storage/storage_lock.hpp"
 #include "duckdb/common/enums/checkpoint_type.hpp"
+#include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/common/queue.hpp"
 
 #include <condition_variable>
@@ -60,14 +61,18 @@ public:
 	//! Wait until every published commit is durable. Called under the commit lock, so no new commit can
 	//! enter its sync window and the wait is bounded by the syncs in flight
 	void WaitForDurability();
-	optional_idx GetActiveCheckpoint() const {
+	//! A commit reads it under the commit lock, which SetActiveCheckpoint holds as well
+	ActiveCheckpoint GetActiveCheckpoint() const {
 		auto id = active_checkpoint.load();
-		return id == 0 ? optional_idx() : optional_idx(id);
+		if (id == 0) {
+			return ActiveCheckpoint();
+		}
+		return ActiveCheckpoint {optional_idx(id), active_checkpoint_bound.load()};
 	}
 	idx_t NextCheckpointId() {
 		return ++next_checkpoint_id;
 	}
-	void SetActiveCheckpoint(idx_t checkpoint_id);
+	void SetActiveCheckpoint(idx_t checkpoint_id, VisibilityBound visibility_bound);
 	//! Ends the checkpoint. If it succeeded, frees the storage that drops handed over to it
 	void ResetActiveCheckpoint(bool checkpoint_succeeded);
 	//! Hands dropped storage over to the running checkpoint, which frees it. False if none runs: the commit frees it
@@ -159,6 +164,8 @@ private:
 	atomic<transaction_t> last_commit;
 	//! The currently active checkpoint, zero when none is running
 	atomic<idx_t> active_checkpoint;
+	//! The visibility bound of the active checkpoint
+	atomic<VisibilityBound> active_checkpoint_bound;
 	//! Source of checkpoint identities
 	atomic<idx_t> next_checkpoint_id = {0};
 	//! Declared before transaction containers so locks outlive any DuckTransaction holding a StorageLockKey

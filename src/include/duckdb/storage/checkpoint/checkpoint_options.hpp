@@ -32,4 +32,12 @@ struct CheckpointOptions {
 	optional_ptr<unique_lock<mutex>> commit_lock;
 };
 
+//! The checkpoint that runs while a commit changes an index, if any
+struct ActiveCheckpoint {
+	//! Empty when no checkpoint runs
+	optional_idx checkpoint_id;
+	//! The indexes that committed below this bound are the ones the checkpoint writes
+	VisibilityBound visibility_bound;
+};
+
 } // namespace duckdb

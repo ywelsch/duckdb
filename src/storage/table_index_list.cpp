@@ -217,7 +217,7 @@ void TableIndexList::Append(DataChunk &chunk, Vector &row_ids) {
 }
 
 ErrorData TableIndexList::Append(optional_ptr<TableIndexList> delete_indexes, DataChunk &chunk, row_t row_start,
-                                 IndexAppendMode append_mode, optional_idx active_checkpoint) {
+                                 IndexAppendMode append_mode, const ActiveCheckpoint &active_checkpoint) {
 	Vector row_ids(LogicalType::ROW_TYPE, chunk.size());
 	VectorOperations::GenerateSequence(row_ids, chunk.size(), row_start, 1);
 
@@ -266,7 +266,7 @@ void TableIndexList::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 }
 
 void TableIndexList::RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
-                                       const optional_idx active_checkpoint, const VisibilityBound bound,
+                                       const ActiveCheckpoint &active_checkpoint, const VisibilityBound bound,
                                        const transaction_t commit_id) {
 	annotated_lock_guard lock(index_entries_lock);
 	for (const auto &entry : index_entries) {
@@ -292,6 +292,20 @@ shared_ptr<IndexEntry> TableIndexList::ExtractIndex(idx_t index_oid) {
 		return removed_entry;
 	}
 	return nullptr;
+}
+
+void TableIndexList::SetTimestamps(const transaction_t timestamp) {
+	annotated_lock_guard lock(index_entries_lock);
+	for (auto &entry : index_entries) {
+		entry->SetTimestamp(timestamp);
+	}
+}
+
+void TableIndexList::UpdateTimestamps(const transaction_t old_timestamp, const transaction_t new_timestamp) {
+	annotated_lock_guard lock(index_entries_lock);
+	for (auto &entry : index_entries) {
+		entry->UpdateTimestamp(old_timestamp, new_timestamp);
+	}
 }
 
 void TableIndexList::RemoveIndex(idx_t index_oid) {

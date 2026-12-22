@@ -12,6 +12,7 @@
 #include "duckdb/common/enums/index_removal_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/checkpoint/table_index_writer.hpp"
 #include "duckdb/storage/index.hpp"
 #include "duckdb/storage/storage_info.hpp"
@@ -146,7 +147,7 @@ public:
 	void Append(DataChunk &chunk, Vector &row_ids);
 	//! Appends a chunk using delete indexes and deltas where required.
 	ErrorData Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
-	                 IndexAppendMode append_mode, optional_idx active_checkpoint);
+	                 IndexAppendMode append_mode, const ActiveCheckpoint &active_checkpoint);
 	//! Reverts an append to the physical index or its delta.
 	void RevertAppend(DataChunk &chunk, Vector &row_ids);
 	//! Appends deleted rows to the bound physical index if it enforces uniqueness.
@@ -154,7 +155,7 @@ public:
 	//! Applies a removal or removal rollback to the physical index and its deltas.
 	//! A removal made by a commit passes its commit id.
 	void RemoveFromIndex(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
-	                     optional_idx active_checkpoint, transaction_t commit_id = 0);
+	                     const ActiveCheckpoint &active_checkpoint, transaction_t commit_id = 0);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the constraint enforced by the physical index is only checked when committing.
@@ -213,6 +214,14 @@ public:
 	IndexBuildDeltas TakeBuildDeltas();
 	//! Merges taken deltas into the built index, checking its constraint
 	static void MergeBuildDeltas(BoundIndex &index, IndexBuildDeltas &deltas, const vector<LogicalType> &table_types);
+	//! Sets the timestamp to the id of the transaction that adds the index
+	void SetTimestamp(transaction_t timestamp);
+	//! Moves the timestamp from one id to another, if it has the first
+	void UpdateTimestamp(transaction_t old_timestamp, transaction_t new_timestamp);
+	//! Whether a checkpoint with this bound writes the index: the transaction that added it committed before
+	bool PartOfCheckpoint(VisibilityBound visibility_bound) const {
+		return timestamp.load() < visibility_bound;
+	}
 	//! Installs the built index, making it visible to readers
 	void FinishBuild(unique_ptr<BoundIndex> index, idx_t index_oid, ConstraintCheckMode check_mode);
 
@@ -239,9 +248,10 @@ public:
 	bool IsBuilding() const {
 		return building;
 	}
-	//! Whether changes go to the deltas instead of the index: during a checkpoint or a build
-	bool UseDeltas(optional_idx active_checkpoint) const {
-		return building || deltas.ShouldUse(active_checkpoint);
+	//! Whether changes go to the deltas instead of the index: during a build or a checkpoint that writes the index
+	bool UseDeltas(const ActiveCheckpoint &active_checkpoint) const {
+		return building || (deltas.ShouldUse(active_checkpoint.checkpoint_id) &&
+		                    PartOfCheckpoint(active_checkpoint.visibility_bound));
 	}
 	//! The transaction building the index
 	transaction_t GetBuildTransaction() const {
@@ -302,6 +312,8 @@ private:
 	ErrorData build_error;
 	//! The latest commit that removed rows from the index (0 if none)
 	transaction_t last_removal_commit = 0;
+	//! Like a catalog entry's: the transaction that added the index until it commits, then its commit id (0 if loaded)
+	atomic<transaction_t> timestamp {0};
 };
 
 template <class TARGET>

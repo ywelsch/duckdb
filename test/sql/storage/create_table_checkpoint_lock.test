@@ -136,7 +136,7 @@ COMMIT
 ----
 a dependency was created after the transaction started
 
-# the table has an index now: replacing it holds a checkpoint back
+# the table has an index now: replacing it does not hold a checkpoint back either
 statement ok con1
 BEGIN TRANSACTION
 
@@ -146,10 +146,8 @@ CREATE OR REPLACE TABLE replaced (i INTEGER)
 statement ok
 INSERT INTO tick VALUES (5)
 
-statement error
+statement ok
 CHECKPOINT
-----
-Cannot CHECKPOINT
 
 statement ok con1
 ROLLBACK

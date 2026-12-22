@@ -11,6 +11,7 @@
 #include "duckdb/common/enums/column_segment_info_scan_type.hpp"
 #include "duckdb/common/enums/constraint_check_mode.hpp"
 #include "duckdb/common/unique_ptr.hpp"
+#include "duckdb/storage/checkpoint/checkpoint_options.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
 #include "duckdb/storage/table/persistent_table_data.hpp"
 #include "duckdb/transaction/local_storage.hpp"
@@ -217,7 +218,7 @@ public:
 
 	//! Remove the row identifiers from the indexes of the table added before the bound, as part of the commit
 	void RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-	                       optional_idx checkpoint_id, VisibilityBound bound, transaction_t commit_id);
+	                       const ActiveCheckpoint &active_checkpoint, VisibilityBound bound, transaction_t commit_id);
 
 	void SetAsMainTable() {
 		this->version = DataTableVersion::MAIN_TABLE;

@@ -447,7 +447,7 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(ClientContext &context, DuckT
 	unique_lock<mutex> table_lock;
 	auto commit_lock = LockMainTableForIndex(table_lock);
 	// the transaction holds the checkpoint lock, so no checkpoint runs during the build
-	D_ASSERT(!transaction_manager.GetActiveCheckpoint().IsValid());
+	D_ASSERT(!transaction_manager.GetActiveCheckpoint().checkpoint_id.IsValid());
 	return info->indexes.AddBuildingIndex(index_template, transaction_manager.GetLastCommit(),
 	                                      transaction.GetTransactionId(), context.transaction.GetActiveQuery());
 }
@@ -1306,7 +1306,7 @@ void DataTable::AppendLock(DuckTransaction &transaction, TableAppendState &state
 	state.row_start = NumericCast<row_t>(row_groups->GetNextRowId());
 	state.current_row = state.row_start;
 	auto &transaction_manager = transaction.GetTransactionManager();
-	auto active_checkpoint = transaction_manager.GetActiveCheckpoint();
+	auto active_checkpoint = transaction_manager.GetActiveCheckpoint().checkpoint_id;
 	if (info->AppendRequiresNewRowGroup(*row_groups, active_checkpoint)) {
 		// there is a checkpoint active while we are appending
 		// in this case we cannot just blindly append to the last row group, because we need to checkpoint that
@@ -1508,7 +1508,8 @@ void DataTable::RevertAppend(DuckTransaction &transaction, idx_t start_row, idx_
 // Indexes
 //===--------------------------------------------------------------------===//
 void DataTable::RemoveFromIndexes(Context &context, Vector &row_identifiers, idx_t count, IndexRemovalType removal_type,
-                                  optional_idx active_checkpoint, VisibilityBound bound, transaction_t commit_id) {
+                                  const ActiveCheckpoint &active_checkpoint, VisibilityBound bound,
+                                  transaction_t commit_id) {
 	row_groups->RemoveFromIndexes(context, info->indexes, row_identifiers, count, removal_type, active_checkpoint,
 	                              bound, commit_id);
 }

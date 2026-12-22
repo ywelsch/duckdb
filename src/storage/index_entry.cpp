@@ -73,7 +73,7 @@ void IndexEntry::Append(DataChunk &chunk, Vector &row_ids) {
 }
 
 ErrorData IndexEntry::Append(DataChunk &chunk, Vector &row_ids, const shared_ptr<IndexEntry> &delete_entry,
-                             IndexAppendMode append_mode, optional_idx active_checkpoint) {
+                             IndexAppendMode append_mode, const ActiveCheckpoint &active_checkpoint) {
 	auto entry_lock = lock.GetExclusiveLock();
 	if (!owned_index->IsBound()) {
 		if (building) {
@@ -340,7 +340,7 @@ static void ApplyIndexRemovalToDeltas(BoundIndex &index, IndexDeltas &deltas, Da
 }
 
 void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexRemovalType removal_type,
-                                 const optional_idx active_checkpoint, const transaction_t commit_id) {
+                                 const ActiveCheckpoint &active_checkpoint, const transaction_t commit_id) {
 	auto entry_lock = lock.GetExclusiveLock();
 	const auto removes_rows =
 	    removal_type == IndexRemovalType::MAIN_INDEX || removal_type == IndexRemovalType::MAIN_INDEX_ONLY;
@@ -661,6 +661,15 @@ void IndexEntry::InstallShadowInternal(unique_ptr<BoundIndex> shadow_index) {
 	}
 	D_ASSERT(owned_index && owned_index->IsBound());
 	owned_index = std::move(shadow_index);
+}
+
+void IndexEntry::SetTimestamp(const transaction_t timestamp_p) {
+	timestamp = timestamp_p;
+}
+
+void IndexEntry::UpdateTimestamp(const transaction_t old_timestamp, const transaction_t new_timestamp) {
+	auto expected = old_timestamp;
+	timestamp.compare_exchange_strong(expected, new_timestamp);
 }
 
 IndexStorageInfo IndexEntry::SerializeToWAL(const StorageVersion version) {
