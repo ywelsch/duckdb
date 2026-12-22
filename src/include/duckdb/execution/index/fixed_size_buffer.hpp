@@ -57,6 +57,9 @@ public:
 	//! Drops the reference to the on-disk block without marking it as modified, i.e., without freeing it.
 	//! The block stays owned by the storage information this buffer was created from.
 	void DisownBlock();
+	//! Marks the on-disk block as modified, as rewriting the buffer would, while the buffer can still load from it.
+	//! A later destruction or serialization of the buffer does not mark the block again.
+	void ReleaseBlock();
 
 private:
 	//! Returns a pointer to the buffer in memory, and calls Deserialize, if the buffer is not in memory.
@@ -113,6 +116,8 @@ private:
 	bool vacuum;
 	//! True: has been loaded from disk.
 	bool loaded;
+	//! True: the on-disk block was already marked as modified by ReleaseBlock.
+	bool block_released = false;
 
 	//! Partial block id and offset
 	BlockPointer block_pointer;

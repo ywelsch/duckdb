@@ -318,6 +318,14 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 	auto &transaction = transaction_p.Cast<DuckTransaction>();
 	// flush the transaction-local blocks of bulk appends before taking any commit locks (see PreFlushOptimisticBlocks)
 	ErrorData error = transaction.PreFlushOptimisticBlocks(db);
+	if (!error.HasError() && !db.IsSystem() && !db.IsTemporary()) {
+		// a running checkpoint holds the commit locks at its end, so wait for it before taking them
+		try {
+			transaction.LockCheckpointsForIndexClear();
+		} catch (std::exception &ex) {
+			error = ErrorData(ex);
+		}
+	}
 	unique_lock<mutex> t_lock;
 	{
 		LockNotifier lock_notifier {context, "CommitTransaction::TransactionLock"};
@@ -446,6 +454,8 @@ ErrorData DuckTransactionManager::CommitTransaction(ClientContext &context, Tran
 			transaction.catalog_version = ++last_committed_version;
 		}
 	}
+	// an automatic checkpoint keeps the exclusive lock it upgraded to
+	transaction.ReleaseIndexClearCheckpointLock();
 	OnCommitCheckpointDecision(checkpoint_decision, transaction);
 
 	if (!checkpoint_decision.can_checkpoint && lock) {

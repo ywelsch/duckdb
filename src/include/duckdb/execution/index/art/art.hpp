@@ -128,6 +128,8 @@ public:
 	//! Reset all ART storage without freeing its on-disk blocks.
 	void DisownStorage(IndexLock &index_lock) override DUCKDB_REQUIRES(index_lock);
 	bool IsEmpty(IndexLock &index_lock) const override DUCKDB_REQUIRES(index_lock);
+	//! Marks the on-disk blocks of the ART as modified, while the ART can still load from them.
+	void ReleaseBlocks(IndexLock &index_lock) DUCKDB_REQUIRES(index_lock);
 
 	//! Build an ART from a vector of sorted keys and their row IDs.
 	ARTConflictType Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count);

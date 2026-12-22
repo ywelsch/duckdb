@@ -1,0 +1,83 @@
+# name: test/sql/index/art/delete_all_rows_clears_index_concurrent_checkpoint.test_slow
+# description: A commit that deletes every row of a table while a checkpoint runs waits for it, then clears the indexes
+# group: [art]
+
+load __TEST_DIR__/delete_all_rows_clears_index_concurrent_checkpoint.db
+
+statement ok
+CREATE TABLE t (id BIGINT PRIMARY KEY, s VARCHAR UNIQUE);
+
+statement ok
+INSERT INTO t SELECT i, 'value_' || i FROM range(100000) r(i);
+
+statement ok
+CREATE TABLE other (i INTEGER);
+
+statement ok
+CHECKPOINT;
+
+statement ok
+SET checkpoint_threshold = '10GB';
+
+statement ok
+SET debug_checkpoint_sleep_ms = 2000;
+
+loop iteration 0 2
+
+# Something for the checkpoint to write.
+statement ok
+INSERT INTO other VALUES ({iteration});
+
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+statement ok
+CHECKPOINT;
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(500);
+
+onlyif threadid=1
+statement ok
+TRUNCATE t;
+
+endloop
+
+query I
+SELECT count(*) FROM t;
+----
+0
+
+statement ok
+INSERT INTO t SELECT i, 'value_' || i FROM range(100000) r(i);
+
+statement error
+INSERT INTO t VALUES (99999, 'other');
+----
+Duplicate key
+
+statement error
+INSERT INTO t VALUES (-1, 'value_99999');
+----
+Duplicate key
+
+endloop
+
+statement ok
+SET debug_checkpoint_sleep_ms = 0;
+
+statement ok
+CHECKPOINT;
+
+restart
+
+query I
+SELECT count(*) FROM t;
+----
+100000
+
+statement error
+INSERT INTO t VALUES (99999, 'other');
+----
+Duplicate key

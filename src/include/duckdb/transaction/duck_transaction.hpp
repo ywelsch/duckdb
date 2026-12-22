@@ -99,6 +99,11 @@ public:
 	}
 
 	unique_ptr<StorageLockKey> TryGetCheckpointLock();
+	//! If the commit can clear the indexes of a table at once, which a running checkpoint prevents, waits for a running
+	//! checkpoint to finish and keeps new ones from starting while the transaction is active.
+	void LockCheckpointsForIndexClear();
+	//! Releases the checkpoint lock taken by LockCheckpointsForIndexClear, once the commit is done.
+	void ReleaseIndexClearCheckpointLock();
 
 	//! Get a shared lock on a table
 	shared_ptr<CheckpointLock> SharedLockTable(DataTableInfo &info);
@@ -115,6 +120,8 @@ private:
 	unique_ptr<LocalStorage> storage;
 	//! Lock that prevents checkpoints from starting
 	unique_ptr<StorageLockKey> checkpoint_lock;
+	//! Whether checkpoint_lock was only taken for clearing indexes at commit, and is released when it is done
+	bool index_clear_checkpoint_lock = false;
 	//! Lock that prevents vacuums from starting
 	unique_ptr<StorageLockKey> vacuum_lock;
 	//! Lock for accessing sequence_usage

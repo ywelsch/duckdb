@@ -373,6 +373,25 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	}
 }
 
+void DuckTransaction::LockCheckpointsForIndexClear() {
+	if (checkpoint_lock || undo_buffer.GetTablesWithAllRowsDeleted().empty()) {
+		return;
+	}
+	auto strong_context = context.lock();
+	LockNotifier lock_notifier {strong_context.get(), "LockCheckpointsForIndexClear::CheckpointLock"};
+	checkpoint_lock = GetTransactionManager().SharedCheckpointLock();
+	index_clear_checkpoint_lock = true;
+}
+
+void DuckTransaction::ReleaseIndexClearCheckpointLock() {
+	if (!index_clear_checkpoint_lock) {
+		return;
+	}
+	// The transaction may wait for its cleanup a long time: do not keep checkpoints from starting until then.
+	checkpoint_lock.reset();
+	index_clear_checkpoint_lock = false;
+}
+
 unique_ptr<StorageLockKey> DuckTransaction::TryGetCheckpointLock() {
 	// This is a non-blocking call, so no need to instrument
 	if (!checkpoint_lock) {

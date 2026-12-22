@@ -12,11 +12,16 @@
 #include "duckdb/common/enums/undo_flags.hpp"
 #include "duckdb/transaction/undo_buffer_allocator.hpp"
 #include "duckdb/common/enums/active_transaction_state.hpp"
+#include "duckdb/common/enums/index_removal_type.hpp"
+#include "duckdb/common/optional_idx.hpp"
+#include "duckdb/common/pair.hpp"
+#include "duckdb/common/reference_map.hpp"
 
 namespace duckdb {
 class BufferManager;
 class ClientContext;
 class CommitDropState;
+class DataTable;
 class DuckTransaction;
 class StorageCommitState;
 class WriteAheadLog;
@@ -53,6 +58,9 @@ public:
 
 	bool ChangesMade();
 	UndoBufferProperties GetProperties();
+	//! Returns the indexed tables whose committed rows this transaction all deletes, so that its commit can clear
+	//! their indexes at once.
+	vector<reference<DataTable>> GetTablesWithAllRowsDeleted();
 
 	//! Cleanup the undo buffer
 	void Cleanup(VisibilityBound lowest_visibility_bound);
@@ -73,8 +81,17 @@ private:
 	ActiveTransactionState active_transaction_state = ActiveTransactionState::UNSET;
 	//! Number of entries already cleaned up, so that a cleanup that threw part-way can be resumed
 	idx_t cleaned_up_entries = 0;
+	//! Tables whose indexes the commit clears at once after committing every entry. Until then their indexes are
+	//! untouched, so a commit that fails before has nothing to revert in them.
+	reference_set_t<DataTable> pending_index_clears;
+	//! Tables whose deleted_rows_in_use the cleanup cleared at once, so that a resumed cleanup skips their rows.
+	reference_set_t<DataTable> cleared_deleted_rows;
 
 private:
+	//! Returns the number of rows this transaction deletes from each indexed table, in the order of the first delete.
+	vector<pair<reference<DataTable>, idx_t>> GetIndexedDeleteCounts();
+	//! Clears the indexes of the pending tables at once, or row by row if that is no longer possible.
+	void ClearPendingIndexes(IndexRemovalType removal_type, optional_idx active_checkpoint);
 	template <class T>
 	void IterateEntries(UndoBuffer::IteratorState &state, T &&callback);
 	template <class T>

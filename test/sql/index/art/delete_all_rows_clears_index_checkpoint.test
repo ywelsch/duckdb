@@ -1,0 +1,110 @@
+# name: test/sql/index/art/delete_all_rows_clears_index_checkpoint.test
+# description: Checkpoints between clearing the indexes of a table at once and the cleanup account for every block
+# group: [art]
+
+load __TEST_DIR__/delete_all_rows_clears_index_checkpoint.db
+
+statement ok
+CREATE TABLE t (id BIGINT PRIMARY KEY, s VARCHAR UNIQUE);
+
+statement ok
+INSERT INTO t SELECT i, 'value_' || i FROM range(200000) r(i);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+statement ok
+SET debug_verify_blocks = true;
+
+statement ok
+SET checkpoint_threshold = '10GB';
+
+# An older transaction still sees the rows, and has loaded a part of the index.
+statement ok con2
+BEGIN;
+
+query II con2
+SELECT * FROM t WHERE id = 100;
+----
+100	value_100
+
+# The keys move into deleted_rows_in_use at once, mostly not loaded, and the main index releases its blocks.
+statement ok con1
+TRUNCATE t;
+
+statement ok con1
+INSERT INTO t SELECT i, 'new_' || i FROM range(1000) r(i);
+
+# The checkpoint frees the released blocks, but keeps the ones deleted_rows_in_use has not loaded from being reused.
+statement ok con1
+CHECKPOINT;
+
+statement ok con1
+INSERT INTO t SELECT i, 'more_' || i FROM range(1000, 50000) r(i);
+
+statement ok con1
+CHECKPOINT;
+
+query II con2
+SELECT * FROM t WHERE id = 100;
+----
+100	value_100
+
+query II con2
+SELECT * FROM t WHERE id = 150000;
+----
+150000	value_150000
+
+query II con2
+SELECT * FROM t WHERE s = 'value_199999';
+----
+199999	value_199999
+
+query I con2
+SELECT count(*) FROM t;
+----
+200000
+
+query II con1
+SELECT * FROM t WHERE id = 100;
+----
+100	new_100
+
+statement ok con2
+COMMIT;
+
+statement ok con1
+CHECKPOINT;
+
+statement error con1
+INSERT INTO t VALUES (49999, 'other');
+----
+Duplicate key
+
+statement ok con1
+INSERT INTO t VALUES (150000, 'value_150000');
+
+restart
+
+statement ok
+SET debug_verify_blocks = true;
+
+query I
+SELECT count(*) FROM t;
+----
+50001
+
+statement error
+INSERT INTO t VALUES (150000, 'other');
+----
+Duplicate key
+
+statement error
+INSERT INTO t VALUES (-1, 'more_49999');
+----
+Duplicate key
+
+statement ok
+CHECKPOINT;

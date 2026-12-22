@@ -75,7 +75,7 @@ FixedSizeBuffer::~FixedSizeBuffer() {
 		// decrements the reader count on the underlying block handle (Destroy() unpins)
 		buffer_handle.Destroy();
 	}
-	if (OnDisk()) {
+	if (OnDisk() && !block_released) {
 		// marking a block as modified decreases the reference count of multi-use blocks
 		// this must not throw out of a destructor, e.g., if the block ids of a corrupt file overlap
 		try {
@@ -88,6 +88,15 @@ FixedSizeBuffer::~FixedSizeBuffer() {
 void FixedSizeBuffer::DisownBlock() {
 	lock_guard<mutex> l(lock);
 	block_pointer = BlockPointer();
+}
+
+void FixedSizeBuffer::ReleaseBlock() {
+	lock_guard<mutex> l(lock);
+	if (!OnDisk() || block_released) {
+		return;
+	}
+	block_manager.MarkBlockAsModified(block_pointer.block_id);
+	block_released = true;
 }
 
 void FixedSizeBuffer::Serialize(PartialBlockManager &partial_block_manager, const idx_t available_segments,
@@ -113,10 +122,11 @@ void FixedSizeBuffer::Serialize(PartialBlockManager &partial_block_manager, cons
 
 	// The buffer is in memory.
 	D_ASSERT(InMemory());
-	if (OnDisk()) {
+	if (OnDisk() && !block_released) {
 		// We copied it onto a new buffer when loading from disk.
 		block_manager.MarkBlockAsModified(block_pointer.block_id);
 	}
+	block_released = false;
 
 	// Write the changes.
 	// First, we get a partial block allocation.

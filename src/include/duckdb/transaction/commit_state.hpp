@@ -69,15 +69,11 @@ public:
 
 	void PushDelete(DeleteInfo &info);
 	void Verify();
-	//! Allows removing all index entries of the table at once instead of row by row.
-	void AllowRemoveAll(DataTable &table);
+	//! Leaves the indexes of the table untouched, because they are cleared at once instead of row by row.
+	void SkipTable(DataTable &table);
 
 private:
-	enum class RemoveAllState : uint8_t { PENDING, REMOVED, NOT_POSSIBLE };
-
 	void Flush(DataTable &table, row_t *row_numbers, idx_t count);
-	//! Removes all index entries of the table at once if allowed and possible; returns whether it did.
-	bool TryRemoveAll(DataTable &table);
 
 private:
 	DuckTransaction &transaction;
@@ -88,10 +84,8 @@ private:
 	DataChunk chunk;
 	//! Debug mode only - list of indexes to verify
 	reference_map_t<DataTable, shared_ptr<DataTableInfo>> verify_indexes;
-	//! Tables whose index entries may be removed at once, and whether that happened.
-	reference_map_t<DataTable, RemoveAllState> remove_all_tables;
-	//! Whether any table may try to remove all index entries at once, not only the allowed ones.
-	bool remove_all_any_table;
+	//! Tables whose indexes PushDelete leaves untouched
+	reference_set_t<DataTable> skipped_tables;
 };
 
 class CommitState {
@@ -104,8 +98,8 @@ public:
 	void RevertCommit(UndoFlags type, data_ptr_t data);
 	void Flush();
 	void Verify();
-	//! Allows removing all index entries of the table at once, because this transaction deletes all its rows.
-	void AllowRemoveAll(DataTable &table);
+	//! Leaves the indexes of the table untouched, because they are cleared at once instead of row by row.
+	void SkipIndexRemoval(DataTable &table);
 	static IndexRemovalType GetIndexRemovalType(ActiveTransactionState transaction_state, CommitMode commit_mode);
 
 private:

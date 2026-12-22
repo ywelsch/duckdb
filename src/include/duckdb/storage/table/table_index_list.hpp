@@ -67,6 +67,9 @@ public:
 	//! Applies a removal or removal rollback to all index entries.
 	void RemoveFromIndexes(DataChunk &chunk, Vector &row_ids, IndexRemovalType removal_type,
 	                       optional_idx active_checkpoint = optional_idx());
+	//! Returns whether every index supports removing all its entries at once.
+	bool CanRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx active_checkpoint,
+	                             transaction_t transaction_id);
 	//! Removes every entry from all indexes at once if each of them supports it; returns whether it did.
 	bool TryRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx active_checkpoint,
 	                             transaction_t transaction_id);

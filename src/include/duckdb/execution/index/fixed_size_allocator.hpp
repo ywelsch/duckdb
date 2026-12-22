@@ -104,6 +104,8 @@ public:
 	//! Resets the allocator without freeing the on-disk blocks of its buffers.
 	//! The blocks stay owned by the storage information the allocator was initialized from.
 	void DisownBuffers();
+	//! Marks the on-disk blocks of all buffers as modified, while the buffers can still load from them.
+	void ReleaseBlocks();
 
 	//! Returns the in-memory size in bytes
 	idx_t GetInMemorySize() const;

@@ -27,6 +27,8 @@ public:
 
 public:
 	void CleanupEntry(UndoFlags type, data_ptr_t data);
+	//! Leaves the indexes of the table untouched, because they are cleared at once instead of row by row.
+	void SkipIndexRemoval(DataTable &table);
 
 private:
 	//! Lowest active transaction

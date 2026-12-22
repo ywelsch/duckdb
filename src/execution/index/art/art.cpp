@@ -667,6 +667,13 @@ void ART::DisownStorage(IndexLock &index_lock) {
 	tree.Clear();
 }
 
+void ART::ReleaseBlocks(IndexLock &index_lock) {
+	index_lock.AssertHeld(*this);
+	for (auto &allocator : *allocators) {
+		allocator->ReleaseBlocks();
+	}
+}
+
 bool ART::IsEmpty(IndexLock &index_lock) const {
 	index_lock.AssertHeld(*this);
 	return !tree.HasMetadata();

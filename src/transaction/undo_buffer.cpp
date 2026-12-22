@@ -17,6 +17,7 @@
 #include "duckdb/transaction/rollback_state.hpp"
 #include "duckdb/transaction/wal_write_state.hpp"
 #include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/duck_transaction_manager.hpp"
 
 namespace duckdb {
 constexpr uint32_t UNDO_ENTRY_HEADER_SIZE = sizeof(UndoFlags) + sizeof(uint32_t);
@@ -163,6 +164,44 @@ UndoBufferProperties UndoBuffer::GetProperties() {
 	return properties;
 }
 
+vector<pair<reference<DataTable>, idx_t>> UndoBuffer::GetIndexedDeleteCounts() {
+	vector<pair<reference<DataTable>, idx_t>> result;
+	reference_map_t<DataTable, idx_t> table_offsets;
+	IteratorState iterator_state;
+	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
+		if (type != UndoFlags::DELETE_TUPLE) {
+			return;
+		}
+		auto info = reinterpret_cast<DeleteInfo *>(data);
+		auto &table = info->table->GetStorage();
+		if (!table.HasIndexes()) {
+			return;
+		}
+		auto entry = table_offsets.find(table);
+		if (entry == table_offsets.end()) {
+			table_offsets.insert(make_pair(reference<DataTable>(table), result.size()));
+			result.emplace_back(table, info->count);
+		} else {
+			result[entry->second].second += info->count;
+		}
+	});
+	return result;
+}
+
+vector<reference<DataTable>> UndoBuffer::GetTablesWithAllRowsDeleted() {
+	vector<reference<DataTable>> result;
+	if (!ChangesMade()) {
+		return result;
+	}
+	for (auto &entry : GetIndexedDeleteCounts()) {
+		// Delete infos only hold the rows this transaction deleted, each once: a matching count covers every row.
+		if (entry.first.get().GetCommittedRowCount() == entry.second) {
+			result.push_back(entry.first);
+		}
+	}
+	return result;
+}
+
 void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
 	// garbage collect everything in the Undo Chunk
 	// this should only happen if
@@ -173,6 +212,18 @@ void UndoBuffer::Cleanup(VisibilityBound lowest_visibility_bound) {
 	//  (2) there is no active transaction with start_id < commit_id of this
 	//  transaction
 	CleanupState state(transaction, lowest_visibility_bound, active_transaction_state);
+	if (active_transaction_state != ActiveTransactionState::NO_OTHER_TRANSACTIONS) {
+		// A commit that moved every removed row of an index into deleted_rows_in_use at once is cleaned up at once.
+		for (auto &entry : GetIndexedDeleteCounts()) {
+			auto &table = entry.first.get();
+			if (cleared_deleted_rows.find(table) != cleared_deleted_rows.end() ||
+			    table.TryRemoveAllFromIndexes(IndexRemovalType::DELETED_ROWS_IN_USE, optional_idx(),
+			                                  transaction.GetTransactionId())) {
+				cleared_deleted_rows.insert(table);
+				state.SkipIndexRemoval(table);
+			}
+		}
+	}
 	UndoBuffer::IteratorState iterator_state;
 	idx_t entry_idx = 0;
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
@@ -194,30 +245,63 @@ void UndoBuffer::Commit(UndoBuffer::IteratorState &iterator_state, CommitInfo &i
 	active_transaction_state = info.active_transactions;
 
 	CommitState state(transaction, info.commit_id, active_transaction_state, CommitMode::COMMIT);
-	// Before any delete is committed: a table whose rows this transaction all deletes ends up with empty indexes.
-	reference_map_t<DataTable, idx_t> deleted_rows;
-	IteratorState delete_state;
-	IterateEntries(delete_state, [&](UndoFlags type, data_ptr_t data) {
-		if (type != UndoFlags::DELETE_TUPLE) {
-			return;
-		}
-		auto delete_info = reinterpret_cast<DeleteInfo *>(data);
-		auto &table = delete_info->table->GetStorage();
-		if (table.HasIndexes()) {
-			deleted_rows[table] += delete_info->count;
-		}
-	});
-	for (auto &entry : deleted_rows) {
-		if (entry.first.get().GetCommittedRowCount() == entry.second) {
-			state.AllowRemoveAll(entry.first.get());
+	// A table whose committed rows this transaction all deletes ends up with empty indexes. Clear them at once after
+	// every entry is committed instead of removing the rows one by one.
+	pending_index_clears.clear();
+	const auto removal_type = CommitState::GetIndexRemovalType(active_transaction_state, CommitMode::COMMIT);
+	const auto active_checkpoint =
+	    transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
+	for (auto &table : GetTablesWithAllRowsDeleted()) {
+		if (table.get().CanRemoveAllFromIndexes(removal_type, active_checkpoint, transaction.GetTransactionId())) {
+			pending_index_clears.insert(table);
+			state.SkipIndexRemoval(table);
 		}
 	}
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) { state.CommitEntry(type, data, info); });
+	ClearPendingIndexes(removal_type, active_checkpoint);
 	state.Verify();
+}
+
+void UndoBuffer::ClearPendingIndexes(IndexRemovalType removal_type, optional_idx active_checkpoint) {
+	reference_set_t<DataTable> row_by_row_tables;
+	// A failure here can leave the indexes of a table partly cleared: like a failed row by row removal, it is fatal.
+	try {
+		while (!pending_index_clears.empty()) {
+			auto &table = pending_index_clears.begin()->get();
+			if (!table.TryRemoveAllFromIndexes(removal_type, active_checkpoint, transaction.GetTransactionId())) {
+				row_by_row_tables.insert(table);
+			}
+			// From here on a reverted commit re-adds the removed rows of the table, like after a row by row removal.
+			pending_index_clears.erase(table);
+		}
+	} catch (std::exception &ex) {
+		throw FatalException(ErrorData(ex).Message());
+	}
+	if (row_by_row_tables.empty()) {
+		return;
+	}
+	// Something changed since the commit started, e.g., an index was added: remove the rows one by one after all.
+	IndexDataRemover index_data_remover(transaction, *transaction.context.lock(), removal_type);
+	IteratorState iterator_state;
+	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) {
+		if (type != UndoFlags::DELETE_TUPLE) {
+			return;
+		}
+		auto info = reinterpret_cast<DeleteInfo *>(data);
+		if (row_by_row_tables.find(info->table->GetStorage()) != row_by_row_tables.end()) {
+			index_data_remover.PushDelete(*info);
+		}
+	});
+	index_data_remover.Verify();
 }
 
 void UndoBuffer::RevertCommit(UndoBuffer::IteratorState &end_state, transaction_t transaction_id) {
 	CommitState state(transaction, transaction_id, active_transaction_state, CommitMode::REVERT_COMMIT);
+	// The indexes of tables that were still waiting to be cleared are unchanged: there is nothing to revert in them.
+	for (auto &table : pending_index_clears) {
+		state.SkipIndexRemoval(table);
+	}
+	pending_index_clears.clear();
 	ReverseIterateEntries(end_state, [&](UndoFlags type, data_ptr_t data) { state.RevertCommit(type, data); });
 
 	state.Verify();

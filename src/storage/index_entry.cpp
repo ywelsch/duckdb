@@ -301,15 +301,18 @@ bool IndexEntry::CanRemoveAll(const IndexRemovalType removal_type, const optiona
 	}
 	auto &bound_index = owned_index->Cast<BoundIndex>();
 	const auto supports_delta_indexes = bound_index.SupportsDeltaIndexes();
+	const auto has_checkpoint_deltas = deltas.Find(IndexDeltaType::ADDED_DATA_DURING_CHECKPOINT) ||
+	                                   deltas.Find(IndexDeltaType::REMOVED_DATA_DURING_CHECKPOINT);
 	switch (removal_type) {
 	case IndexRemovalType::MAIN_INDEX_ONLY:
-		return !supports_delta_indexes || !deltas.ShouldUse(active_checkpoint);
+		// Clearing the main index frees its blocks, which a running checkpoint may have written into its own index.
+		return !active_checkpoint.IsValid() && !has_checkpoint_deltas;
 	case IndexRemovalType::MAIN_INDEX: {
+		if (active_checkpoint.IsValid() || has_checkpoint_deltas) {
+			return false;
+		}
 		if (!supports_delta_indexes) {
 			return true;
-		}
-		if (deltas.ShouldUse(active_checkpoint)) {
-			return false;
 		}
 		// The removed rows can only move into "deleted_rows_in_use" at once if it is empty.
 		auto deleted_rows = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE);
@@ -348,6 +351,9 @@ void IndexEntry::RemoveAll(const IndexRemovalType removal_type, const transactio
 		if (!deleted_rows.MergeIndexes(deleted_rows_lock, bound_index)) {
 			throw InternalException("Failed to move the removed rows into deleted_rows_in_use");
 		}
+		// The main index no longer uses its on-disk blocks: free them at the next checkpoint, as rewriting the index
+		// would. Until deleted_rows_in_use is cleaned up, the blocks it has not loaded yet stay readable.
+		deleted_rows.Cast<ART>().ReleaseBlocks(deleted_rows_lock);
 		bound_index.ResetStorage(index_lock);
 		deleted_rows_owner = transaction_id;
 		break;

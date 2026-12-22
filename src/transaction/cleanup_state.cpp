@@ -52,6 +52,10 @@ void CleanupState::CleanupEntry(UndoFlags type, data_ptr_t data) {
 	}
 }
 
+void CleanupState::SkipIndexRemoval(DataTable &table) {
+	index_data_remover.SkipTable(table);
+}
+
 void CleanupState::CleanupUpdate(UpdateInfo &info) {
 	// remove the update info from the update chain
 	info.segment->CleanupUpdate(info);
