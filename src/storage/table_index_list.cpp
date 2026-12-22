@@ -642,15 +642,19 @@ unordered_set<column_t> TableIndexList::GetIndexedColumns(const VisibilityBound 
 	return column_ids;
 }
 
-vector<shared_ptr<IndexEntry>> TableIndexList::CheckpointEntries() const {
+vector<shared_ptr<IndexEntry>> TableIndexList::CheckpointEntries(VisibilityBound visibility_bound) const {
 	vector<shared_ptr<IndexEntry>> result;
 	for (auto &entry : index_entries) {
-		if (!entry->IsBuilding()) {
+		if (!entry->IsBuilding() && entry->PartOfCheckpoint(visibility_bound)) {
 			result.push_back(entry);
 		}
 	}
 	// detached by a drop after the bound of the checkpoint: still in its catalog
-	result.insert(result.end(), detached_index_entries.begin(), detached_index_entries.end());
+	for (auto &entry : detached_index_entries) {
+		if (entry->PartOfCheckpoint(visibility_bound)) {
+			result.push_back(entry);
+		}
+	}
 	return result;
 }
 
@@ -676,10 +680,11 @@ private:
 
 } // namespace
 
-vector<shared_ptr<const IndexStorageInfo>> TableIndexList::Checkpoint(TableIndexWriter &writer) {
+vector<shared_ptr<const IndexStorageInfo>> TableIndexList::Checkpoint(TableIndexWriter &writer,
+                                                                      VisibilityBound visibility_bound) {
 	annotated_lock_guard lock(index_entries_lock);
 	vector<shared_ptr<const IndexStorageInfo>> infos;
-	for (auto &entry : CheckpointEntries()) {
+	for (auto &entry : CheckpointEntries(visibility_bound)) {
 		auto checkpoint = entry->Checkpoint(writer);
 		if (checkpoint.shadow_index) {
 			writer.AddPendingPublication(make_uniq<PendingIndexPublication>(entry, std::move(checkpoint.shadow_index)));

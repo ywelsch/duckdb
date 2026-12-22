@@ -153,7 +153,7 @@ public:
 	void VerifyForeignKey(optional_ptr<const TableIndexList> delete_indexes, const vector<PhysicalIndex> &fk_keys,
 	                      DataChunk &chunk, ConflictManager &conflict_manager);
 	//! Persist index buffers and install replacements before returning their metadata.
-	vector<shared_ptr<const IndexStorageInfo>> Checkpoint(TableIndexWriter &writer);
+	vector<shared_ptr<const IndexStorageInfo>> Checkpoint(TableIndexWriter &writer, VisibilityBound visibility_bound);
 	//! Returns the physical table columns of the indexes added before the bound (by default all).
 	unordered_set<column_t> GetIndexedColumns(VisibilityBound bound = VisibilityBound::IncludingUncommitted()) const;
 	//! Returns the column sets of unique indexes matching the conflict target.
@@ -175,7 +175,8 @@ private:
 	//! Removes an index entry from the list of index entries, and returns it.
 	shared_ptr<IndexEntry> ExtractIndex(idx_t index_oid) DUCKDB_REQUIRES(index_entries_lock);
 	//! Returns the index entries that a checkpoint writes, which includes the detached ones.
-	vector<shared_ptr<IndexEntry>> CheckpointEntries() const DUCKDB_REQUIRES(index_entries_lock);
+	vector<shared_ptr<IndexEntry>> CheckpointEntries(VisibilityBound visibility_bound) const
+	    DUCKDB_REQUIRES(index_entries_lock);
 
 	template <class>
 	friend class TableIndexIterationHelper;

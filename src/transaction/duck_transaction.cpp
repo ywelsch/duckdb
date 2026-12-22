@@ -379,7 +379,7 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 		require_write_lock = require_write_lock || type.UpdateData();
 		require_write_lock = require_write_lock || type.AlterTable();
 		require_write_lock = require_write_lock || type.CreateCatalogEntry();
-		require_write_lock = require_write_lock || type.CreateIndex();
+		// not CREATE_INDEX: a checkpoint writes the indexes that committed before its bound
 		// not SEQUENCE: a checkpoint writes a sequence's current state, and WAL replay keeps the most used one
 		// not DROP_CATALOG_ENTRY: a checkpoint that runs when the drop commits frees the dropped storage
 
@@ -392,6 +392,8 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 		bool require_vacuum_lock = false;
 		require_vacuum_lock = require_vacuum_lock || type.InsertData();
 		require_vacuum_lock = require_vacuum_lock || type.DeleteData();
+		// the row ids that an index build scans stay put
+		require_vacuum_lock = require_vacuum_lock || type.CreateIndex();
 
 		if (require_vacuum_lock) {
 			vacuum_lock = GetTransactionManager().SharedVacuumLock();

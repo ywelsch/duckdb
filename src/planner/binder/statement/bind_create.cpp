@@ -8,6 +8,8 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/execution/index/index_type.hpp"
+#include "duckdb/execution/index/index_type_set.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -1058,6 +1060,11 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			stmt.info->temporary = true;
 		}
 		properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_INDEX);
+		auto index_type = context.db->config.GetIndexTypes().FindByName(create_index_info.index_type);
+		if (index_type && index_type->create_plan) {
+			// its plan adds the index outside the transaction, so no checkpoint may run meanwhile
+			properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_CATALOG_ENTRY);
+		}
 		LegacyCase::Normalize(table.catalog, create_index_info);
 		result.plan = table.catalog.BindCreateIndex(*this, stmt, table, std::move(plan));
 		break;

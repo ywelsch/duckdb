@@ -18,7 +18,7 @@ DatabaseModificationType CreateInfo::GetModifications() const {
 		return DatabaseModificationType();
 	}
 	case CatalogType::INDEX_ENTRY:
-		return DatabaseModificationType::CREATE_CATALOG_ENTRY;
+		return DatabaseModificationType::CREATE_INDEX;
 	default:
 		return DatabaseModificationType();
 	}

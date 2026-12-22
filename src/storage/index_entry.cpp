@@ -28,7 +28,8 @@ IndexEntry::IndexEntry(const BoundIndex &index_template, transaction_t build_com
                        idx_t build_query_p)
     : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
       owned_index(index_template.CreateEmptyCopy(IndexConstraintType::NONE)), check_mode(ConstraintCheckMode::DEFAULT),
-      building(true), build_transaction(build_transaction_p), build_query(build_query_p) {
+      building(true), build_transaction(build_transaction_p), build_query(build_query_p),
+      timestamp(build_transaction_p) {
 	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
 	D_ASSERT(owned_index->Cast<BoundIndex>().SupportsDeltaIndexes());
 }
@@ -37,7 +38,7 @@ IndexEntry::IndexEntry(unique_ptr<UnboundIndex> placeholder, transaction_t build
                        transaction_t build_transaction_p, idx_t build_query_p)
     : bind_state(IndexBindState::BOUND), index_oid(DConstants::INVALID_INDEX), last_commit(build_commit),
       owned_index(std::move(placeholder)), check_mode(ConstraintCheckMode::DEFAULT), building(true),
-      build_transaction(build_transaction_p), build_query(build_query_p) {
+      build_transaction(build_transaction_p), build_query(build_query_p), timestamp(build_transaction_p) {
 	D_ASSERT(owned_index->GetConstraintType() == IndexConstraintType::NONE);
 }
 

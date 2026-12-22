@@ -330,11 +330,13 @@ void CommitState::CommitEntryDrop(CatalogEntry &entry, data_ptr_t dataptr, Commi
 
 //! Moves the timestamps of the indexes that a catalog entry adds along with the entry's own
 static void UpdateIndexTimestamps(CatalogEntry &entry, transaction_t old_timestamp, transaction_t new_timestamp) {
-	if (entry.type != CatalogType::TABLE_ENTRY) {
-		return;
+	if (entry.type == CatalogType::TABLE_ENTRY) {
+		auto &table = entry.Cast<DuckTableEntry>();
+		table.GetStorage().GetDataTableInfo()->GetIndexes().UpdateTimestamps(old_timestamp, new_timestamp);
+	} else if (entry.type == CatalogType::INDEX_ENTRY) {
+		auto &index = entry.Cast<DuckIndexEntry>();
+		index.GetDataTableInfo().GetIndexes().UpdateTimestamps(old_timestamp, new_timestamp);
 	}
-	auto &table = entry.Cast<DuckTableEntry>();
-	table.GetStorage().GetDataTableInfo()->GetIndexes().UpdateTimestamps(old_timestamp, new_timestamp);
 }
 
 void CommitState::CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &commit_info) {

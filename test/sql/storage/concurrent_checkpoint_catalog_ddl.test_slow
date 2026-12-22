@@ -377,23 +377,6 @@ statement ok con1
 BEGIN TRANSACTION
 
 statement ok con1
-CREATE INDEX u_idx ON u(i)
-
-statement ok
-INSERT INTO t2 VALUES (1, 1)
-
-statement error
-CHECKPOINT
-----
-Cannot CHECKPOINT
-
-statement ok con1
-ROLLBACK
-
-statement ok con1
-BEGIN TRANSACTION
-
-statement ok con1
 ALTER TABLE u ADD PRIMARY KEY (i)
 
 statement ok
@@ -493,6 +476,22 @@ BEGIN TRANSACTION
 
 statement ok con1
 CREATE OR REPLACE TABLE pk_ref (i INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO t2 VALUES (1, 1)
+
+statement ok
+CHECKPOINT
+
+statement ok con1
+ROLLBACK
+
+# nor does creating an index
+statement ok con1
+BEGIN TRANSACTION
+
+statement ok con1
+CREATE INDEX u_idx ON u(i)
 
 statement ok
 INSERT INTO t2 VALUES (1, 1)

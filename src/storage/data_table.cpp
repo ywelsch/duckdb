@@ -446,8 +446,6 @@ shared_ptr<IndexEntry> DataTable::AddBuildingIndex(ClientContext &context, DuckT
 	// no commit is in progress: every later commit sees the entry
 	unique_lock<mutex> table_lock;
 	auto commit_lock = LockMainTableForIndex(table_lock);
-	// the transaction holds the checkpoint lock, so no checkpoint runs during the build
-	D_ASSERT(!transaction_manager.GetActiveCheckpoint().checkpoint_id.IsValid());
 	return info->indexes.AddBuildingIndex(index_template, transaction_manager.GetLastCommit(),
 	                                      transaction.GetTransactionId(), context.transaction.GetActiveQuery());
 }
@@ -485,7 +483,9 @@ shared_ptr<IndexEntry> DataTable::FinishIndexBuild(ClientContext &context, DuckT
 		D_ASSERT(!index->SupportsDeltaIndexes());
 		unique_lock<mutex> table_lock;
 		auto commit_lock = LockMainTableForIndex(table_lock);
-		return info->indexes.AddIndex(std::move(index), index_oid, check_mode);
+		auto added = info->indexes.AddIndex(std::move(index), index_oid, check_mode);
+		added->SetTimestamp(transaction.GetTransactionId());
+		return added;
 	}
 	idx_t rounds = 0;
 	idx_t growing_rounds = 0;
@@ -1992,7 +1992,7 @@ void DataTable::Checkpoint(TableDataWriter &writer, Serializer &serializer) {
 	vector<shared_ptr<const IndexStorageInfo>> index_infos;
 	if (index_writer) {
 		// Only checkpoint indexes when we write to disk
-		index_infos = info->GetIndexes().Checkpoint(*index_writer);
+		index_infos = info->GetIndexes().Checkpoint(*index_writer, writer.GetCheckpointOptions().visibility_bound);
 	}
 
 	writer.FinalizeTable(checkpoint_stats, *info, *row_groups, index_infos, serializer);
