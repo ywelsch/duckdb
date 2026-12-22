@@ -106,6 +106,10 @@ public:
 	void DisownBuffers();
 	//! Marks the on-disk blocks of all buffers as modified, while the buffers can still load from them.
 	void ReleaseBlocks();
+	//! Unpins the in-memory buffers, so that the buffer manager can evict them. Returns the number of unpinned buffers.
+	idx_t UnpinBuffers();
+	//! Collects the buffers that are only on disk.
+	void GetBuffersOnDisk(vector<reference<FixedSizeBuffer>> &result);
 
 	//! Returns the in-memory size in bytes
 	idx_t GetInMemorySize() const;

@@ -210,6 +210,13 @@ public:
 	//! Remove every entry from all the indexes of the table at once, if possible; returns whether it did
 	bool TryRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx checkpoint_id,
 	                             transaction_t transaction_id);
+	//! EXPERIMENT: loads the on-disk buffers of every index in parallel ahead of a bulk removal.
+	void LoadIndexesForBulkRemoval(idx_t thread_count);
+	//! EXPERIMENT: appends the key of the first ART index of each row, with its row id.
+	void GetFirstIndexKeys(const QueryContext &context, Vector &row_identifiers, idx_t count,
+	                       vector<pair<string, row_t>> &keys);
+	//! EXPERIMENT: removes ART keys from the main index, if the table has exactly one index. Returns false otherwise.
+	bool RemoveKeysFromMainIndex(const pair<string, row_t> *keys, idx_t count, optional_idx active_checkpoint);
 	//! Returns the number of rows that are not deleted by a committed transaction
 	idx_t GetCommittedRowCount();
 

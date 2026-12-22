@@ -195,6 +195,22 @@ bool TableIndexList::TryRemoveAllFromIndexes(const IndexRemovalType removal_type
 	return true;
 }
 
+void TableIndexList::LoadIndexesForBulkRemoval(idx_t thread_count) {
+	annotated_lock_guard lock(index_entries_lock);
+	for (const auto &entry : index_entries) {
+		entry->LoadForBulkRemoval(thread_count);
+	}
+}
+
+bool TableIndexList::RemoveKeysFromMainIndex(const pair<string, row_t> *keys, idx_t count,
+                                             optional_idx active_checkpoint) {
+	annotated_lock_guard lock(index_entries_lock);
+	if (index_entries.size() != 1) {
+		return false;
+	}
+	return index_entries[0]->RemoveKeysFromMainIndex(keys, count, active_checkpoint);
+}
+
 void TableIndexList::RemoveIndex(idx_t index_oid) {
 	shared_ptr<IndexEntry> removed_entry;
 	{

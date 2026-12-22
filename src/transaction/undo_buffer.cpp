@@ -257,7 +257,21 @@ void UndoBuffer::Commit(UndoBuffer::IteratorState &iterator_state, CommitInfo &i
 			state.SkipIndexRemoval(table);
 		}
 	}
+	// EXPERIMENT: DUCKDB_EXP_INDEX_LOAD_THREADS=N loads the indexes of a table in parallel before removing many rows.
+	static const idx_t load_threads = [] {
+		auto value = getenv("DUCKDB_EXP_INDEX_LOAD_THREADS");
+		return value ? idx_t(std::stoull(value)) : idx_t(0);
+	}();
+	if (load_threads > 0) {
+		for (auto &entry : GetIndexedDeleteCounts()) {
+			auto &table = entry.first.get();
+			if (entry.second >= 8192 && pending_index_clears.find(table) == pending_index_clears.end()) {
+				table.LoadIndexesForBulkRemoval(load_threads);
+			}
+		}
+	}
 	IterateEntries(iterator_state, [&](UndoFlags type, data_ptr_t data) { state.CommitEntry(type, data, info); });
+	state.FinishIndexRemoval();
 	ClearPendingIndexes(removal_type, active_checkpoint);
 	state.Verify();
 }

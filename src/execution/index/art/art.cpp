@@ -29,6 +29,7 @@
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 #include "duckdb/storage/storage_manager.hpp"
+#include "duckdb/common/thread.hpp"
 
 namespace duckdb {
 
@@ -671,6 +672,66 @@ void ART::ReleaseBlocks(IndexLock &index_lock) {
 	index_lock.AssertHeld(*this);
 	for (auto &allocator : *allocators) {
 		allocator->ReleaseBlocks();
+	}
+}
+
+idx_t ART::UnpinBuffers(IndexLock &index_lock) {
+	index_lock.AssertHeld(*this);
+	idx_t count = 0;
+	for (auto &allocator : *allocators) {
+		count += allocator->UnpinBuffers();
+	}
+	return count;
+}
+
+idx_t ART::GetSizeOnDiskOnly(IndexLock &index_lock) {
+	index_lock.AssertHeld(*this);
+	vector<reference<FixedSizeBuffer>> buffers;
+	for (auto &allocator : *allocators) {
+		allocator->GetBuffersOnDisk(buffers);
+	}
+	return buffers.size() * table_io_manager.GetIndexBlockManager().GetBlockSize();
+}
+
+void ART::LoadBuffers(IndexLock &index_lock, idx_t thread_count) {
+	index_lock.AssertHeld(*this);
+	vector<reference<FixedSizeBuffer>> buffers;
+	for (auto &allocator : *allocators) {
+		allocator->GetBuffersOnDisk(buffers);
+	}
+	if (buffers.empty()) {
+		return;
+	}
+	thread_count = MaxValue<idx_t>(1, MinValue<idx_t>(thread_count, buffers.size()));
+	atomic<idx_t> next(0);
+	mutex error_lock;
+	ErrorData error;
+	auto load = [&]() {
+		while (true) {
+			auto i = next++;
+			if (i >= buffers.size()) {
+				return;
+			}
+			try {
+				buffers[i].get().Load();
+			} catch (std::exception &ex) {
+				lock_guard<mutex> guard(error_lock);
+				error = ErrorData(ex);
+				next = buffers.size();
+				return;
+			}
+		}
+	};
+	vector<std::thread> threads;
+	for (idx_t t = 1; t < thread_count; t++) {
+		threads.emplace_back(load);
+	}
+	load();
+	for (auto &thread : threads) {
+		thread.join();
+	}
+	if (error.HasError()) {
+		error.Throw();
 	}
 }
 

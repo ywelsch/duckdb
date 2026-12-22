@@ -60,25 +60,31 @@ public:
 	//! Marks the on-disk block as modified, as rewriting the buffer would, while the buffer can still load from it.
 	//! A later destruction or serialization of the buffer does not mark the block again.
 	void ReleaseBlock();
+	//! Unpins the in-memory buffer, if no segment handle uses it, so that the buffer manager can evict it to temporary
+	//! storage. The next access pins it again. Only call this while no raw pointer into the buffer is in use.
+	//! Returns true, if the buffer was unpinned.
+	bool Unpin();
+	//! Loads the buffer from disk, if it is only on disk.
+	void Load();
 
 private:
 	//! Returns a pointer to the buffer in memory, and calls Deserialize, if the buffer is not in memory.
 	//! DEPRECATED. Use segment handles.
 	data_ptr_t GetDeprecated(const bool dirty_p = true) {
 		lock_guard<mutex> l(lock);
-		if (!InMemory()) {
-			LoadFromDisk();
-		}
+		Pin();
 		if (dirty_p) {
 			dirty = dirty_p;
 		}
 		return buffer_handle.GetDataMutable();
 	}
 
-	//! Returns true, if the buffer is in-memory
+	//! Returns true, if the buffer is in-memory, i.e., pinned, or unpinned but held by the buffer manager
 	bool InMemory() const {
-		return buffer_handle.IsValid();
+		return buffer_handle.IsValid() || loaded;
 	}
+	//! Pins the buffer, loading it from disk first, if it is only on disk.
+	void Pin();
 
 	//! Returns true, if the block is on-disk
 	bool OnDisk() const {
@@ -114,8 +120,10 @@ private:
 	bool dirty;
 	//! True: can be vacuumed after the vacuum operation.
 	bool vacuum;
-	//! True: has been loaded from disk.
+	//! True: the in-memory buffer is unpinned, and block_handle holds its (possibly evicted) data.
 	bool loaded;
+	//! True: block_handle is a buffer of our own that the buffer manager can evict to temporary storage.
+	bool can_unpin = false;
 	//! True: the on-disk block was already marked as modified by ReleaseBlock.
 	bool block_released = false;
 
@@ -141,9 +149,6 @@ public:
 		buffer_ptr->readers--;
 		buffer_ptr = nullptr;
 		ptr = nullptr;
-
-		// FIXME: Enable unpinning buffers with zero readers while preventing oscillation.
-		// FIXME: loaded must be set to true.
 	}
 
 	SegmentHandle(const SegmentHandle &) = delete;

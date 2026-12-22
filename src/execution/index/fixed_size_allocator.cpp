@@ -152,6 +152,24 @@ void FixedSizeAllocator::ReleaseBlocks() {
 	}
 }
 
+idx_t FixedSizeAllocator::UnpinBuffers() {
+	idx_t count = 0;
+	for (auto &buffer : buffers) {
+		if (buffer.second->Unpin()) {
+			count++;
+		}
+	}
+	return count;
+}
+
+void FixedSizeAllocator::GetBuffersOnDisk(vector<reference<FixedSizeBuffer>> &result) {
+	for (auto &buffer : buffers) {
+		if (!buffer.second->InMemory() && buffer.second->OnDisk()) {
+			result.push_back(*buffer.second);
+		}
+	}
+}
+
 idx_t FixedSizeAllocator::GetInMemorySize() const {
 	idx_t memory_usage = 0;
 	for (auto &buffer : buffers) {

@@ -140,6 +140,9 @@ public:
 	                  optional_ptr<StorageCommitState> commit_state);
 	bool IsPersistent() const;
 
+	//! EXPERIMENT: appends the key of the first ART index of each row, with its row id.
+	void GetFirstIndexKeys(const QueryContext &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
+	                       vector<pair<string, row_t>> &keys);
 	void RemoveFromIndexes(const QueryContext &context, TableIndexList &indexes, Vector &row_identifiers, idx_t count,
 	                       IndexRemovalType removal_type, optional_idx active_checkpoint = optional_idx());
 

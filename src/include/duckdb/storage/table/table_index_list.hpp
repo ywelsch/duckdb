@@ -73,6 +73,10 @@ public:
 	//! Removes every entry from all indexes at once if each of them supports it; returns whether it did.
 	bool TryRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx active_checkpoint,
 	                             transaction_t transaction_id);
+	//! EXPERIMENT: loads the on-disk buffers of every index in parallel ahead of a bulk removal.
+	void LoadIndexesForBulkRemoval(idx_t thread_count);
+	//! EXPERIMENT: removes ART keys from the main index, if the table has exactly one index. Returns false otherwise.
+	bool RemoveKeysFromMainIndex(const pair<string, row_t> *keys, idx_t count, optional_idx active_checkpoint);
 	//! Removes an index entry from the list of index entries and release any storage the index owns.
 	void RemoveIndex(idx_t index_oid);
 	//! Returns shared ownership of the stable logical index entry matching the name.

@@ -7,6 +7,8 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/art/art_key.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/profiler/profiling_utils.hpp"
 #include "duckdb/main/query_profiler.hpp"
@@ -1122,6 +1124,58 @@ void RowGroupCollection::RemoveFromIndexes(const QueryContext &context, TableInd
 	}
 
 	indexes.RemoveFromIndexes(result_chunk, row_identifiers, removal_type, active_checkpoint);
+}
+
+void RowGroupCollection::GetFirstIndexKeys(const QueryContext &context, TableIndexList &indexes,
+                                           Vector &row_identifiers, idx_t count, vector<pair<string, row_t>> &keys) {
+	auto indexed_column_id_set = indexes.GetIndexedColumns();
+	vector<StorageIndex> column_ids {indexed_column_id_set.begin(), indexed_column_id_set.end()};
+	sort(column_ids.begin(), column_ids.end());
+	vector<LogicalType> column_types;
+	for (auto &col : column_ids) {
+		column_types.push_back(types[col.GetPrimaryIndex()]);
+	}
+	DataChunk fetch_chunk;
+	fetch_chunk.Initialize(GetAllocator(), column_types);
+	ColumnFetchState state;
+	state.fetch_type = FetchType::FORCE_FETCH;
+	TransactionData commit_transaction(MAX_TRANSACTION_ID, VisibilityBound::Before(MAX_COMMIT_ID));
+	Fetch(commit_transaction, fetch_chunk, column_ids, row_identifiers, count, state);
+
+	DataChunk result_chunk;
+	auto fetched_columns = vector<bool>(types.size(), false);
+	result_chunk.Initialize(GetAllocator(), types, fetched_columns);
+	idx_t fetch_idx = 0;
+	for (idx_t j = 0; j < types.size(); j++) {
+		if (indexed_column_id_set.find(j) != indexed_column_id_set.end()) {
+			result_chunk.data[j].Reference(fetch_chunk.data[fetch_idx++]);
+			continue;
+		}
+		result_chunk.data[j].Reference(Value(types[j]), count_t(fetch_chunk.size()));
+	}
+	result_chunk.SetCardinality(fetch_chunk.size());
+
+	auto row_ids = FlatVector::GetData<row_t>(row_identifiers);
+	for (auto entry : indexes.IndexEntries()) {
+		if (entry->GetBindState() != IndexBindState::BOUND || entry->GetIndexType() != ART::TYPE_NAME) {
+			continue;
+		}
+		const auto art = entry->GetReadHandle<ART>();
+		DataChunk expression_chunk;
+		expression_chunk.Initialize(Allocator::DefaultAllocator(), art->logical_types);
+		art->ExecuteExpressions(result_chunk, expression_chunk);
+		ArenaAllocator arena(Allocator::DefaultAllocator());
+		unsafe_vector<ARTKey> art_keys(expression_chunk.size());
+		art->GenerateKeys<>(arena, expression_chunk, art_keys);
+		for (idx_t i = 0; i < expression_chunk.size(); i++) {
+			keys.emplace_back(string(const_char_ptr_cast(art_keys[i].data), art_keys[i].len), row_ids[i]);
+		}
+		return;
+	}
+	// no bound ART: keep the row order
+	for (idx_t i = 0; i < count; i++) {
+		keys.emplace_back(string(), row_ids[i]);
+	}
 }
 
 void RowGroupCollection::UpdateColumn(TransactionData transaction, DuckTableEntry &table_entry, Vector &row_ids,

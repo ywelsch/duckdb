@@ -42,6 +42,7 @@ FixedSizeBuffer::FixedSizeBuffer(BlockManager &block_manager, MemoryTag memory_t
 	auto &buffer_manager = block_manager.buffer_manager;
 	buffer_handle = buffer_manager.Allocate(memory_tag, &block_manager, false);
 	block_handle = buffer_handle.GetBlockHandle();
+	can_unpin = true;
 
 	// Zero-initialize the buffer as it might get serialized to storage.
 	auto block_size = block_manager.GetBlockSize();
@@ -70,7 +71,7 @@ FixedSizeBuffer::~FixedSizeBuffer() {
 	lock_guard<mutex> l(lock);
 	D_ASSERT(readers == 0);
 
-	if (InMemory()) {
+	if (buffer_handle.IsValid()) {
 		// we can have multiple readers on a pinned block, and unpinning the buffer handle
 		// decrements the reader count on the underlying block handle (Destroy() unpins)
 		buffer_handle.Destroy();
@@ -99,9 +100,42 @@ void FixedSizeBuffer::ReleaseBlock() {
 	block_released = true;
 }
 
+bool FixedSizeBuffer::Unpin() {
+	lock_guard<mutex> l(lock);
+	if (!can_unpin || !buffer_handle.IsValid() || readers > 0) {
+		return false;
+	}
+	loaded = true;
+	buffer_handle.Destroy();
+	return true;
+}
+
+void FixedSizeBuffer::Load() {
+	lock_guard<mutex> l(lock);
+	if (!InMemory() && OnDisk()) {
+		LoadFromDisk();
+	}
+}
+
+void FixedSizeBuffer::Pin() {
+	if (buffer_handle.IsValid()) {
+		return;
+	}
+	if (loaded) {
+		buffer_handle = block_manager.buffer_manager.Pin(block_handle);
+		loaded = false;
+		return;
+	}
+	LoadFromDisk();
+}
+
 void FixedSizeBuffer::Serialize(PartialBlockManager &partial_block_manager, const idx_t available_segments,
                                 const idx_t segment_size, const idx_t bitmask_offset) {
 	D_ASSERT(readers == 0);
+	if (loaded) {
+		// An unpinned buffer has to be pinned again to write it.
+		Pin();
+	}
 
 	// Early-out, if the block is already on disk and not in memory.
 	if (!InMemory()) {
@@ -161,6 +195,7 @@ void FixedSizeBuffer::Serialize(PartialBlockManager &partial_block_manager, cons
 
 	block_handle = block_manager.RegisterBlock(block_pointer.block_id, MemoryTag::ART_INDEX);
 	D_ASSERT(block_handle->BlockId() < MAXIMUM_BLOCK);
+	can_unpin = false;
 
 	// We persisted any changes, so the fixed-size buffer is no longer dirty.
 	dirty = false;
@@ -193,6 +228,7 @@ void FixedSizeBuffer::LoadFromDisk() {
 
 	buffer_handle = std::move(new_buffer_handle);
 	block_handle = std::move(new_block_handle);
+	can_unpin = true;
 }
 
 uint32_t FixedSizeBuffer::AllocateSegment(const idx_t bitmask_count, const idx_t available_segments) {
@@ -292,13 +328,7 @@ void FixedSizeBuffer::SetAllocationSize(const idx_t available_segments, const id
 
 SegmentHandle::SegmentHandle(FixedSizeBuffer &buffer_p, const idx_t offset) : buffer_ptr(buffer_p) {
 	lock_guard<mutex> l(buffer_ptr->lock);
-
-	if (!buffer_ptr->InMemory() && !buffer_ptr->loaded) {
-		buffer_ptr->LoadFromDisk();
-	}
-	if (!buffer_ptr->InMemory() && buffer_ptr->loaded) {
-		buffer_ptr->block_manager.buffer_manager.Pin(buffer_ptr->block_handle);
-	}
+	buffer_ptr->Pin();
 
 	ptr = buffer_ptr->buffer_handle.GetDataMutable() + offset;
 	buffer_ptr->readers++;

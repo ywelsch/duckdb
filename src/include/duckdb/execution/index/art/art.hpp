@@ -130,6 +130,13 @@ public:
 	bool IsEmpty(IndexLock &index_lock) const override DUCKDB_REQUIRES(index_lock);
 	//! Marks the on-disk blocks of the ART as modified, while the ART can still load from them.
 	void ReleaseBlocks(IndexLock &index_lock) DUCKDB_REQUIRES(index_lock);
+	//! Unpins the in-memory buffers of the ART, so that the buffer manager can evict them to temporary storage.
+	//! Returns the number of unpinned buffers.
+	idx_t UnpinBuffers(IndexLock &index_lock) DUCKDB_REQUIRES(index_lock);
+	//! Returns the size of the buffers that are only on disk.
+	idx_t GetSizeOnDiskOnly(IndexLock &index_lock) DUCKDB_REQUIRES(index_lock);
+	//! Loads the buffers that are only on disk with the given number of threads.
+	void LoadBuffers(IndexLock &index_lock, idx_t thread_count) DUCKDB_REQUIRES(index_lock);
 
 	//! Build an ART from a vector of sorted keys and their row IDs.
 	ARTConflictType Build(unsafe_vector<ARTKey> &keys, unsafe_vector<ARTKey> &row_ids, const idx_t row_count);

@@ -129,6 +129,10 @@ public:
 	                  transaction_t transaction_id) const;
 	//! Applies the removal of every index entry at once, without visiting individual rows.
 	void RemoveAll(IndexRemovalType removal_type, transaction_t transaction_id);
+	//! EXPERIMENT: loads the on-disk buffers of the index in parallel ahead of a bulk removal, if they fit in memory.
+	void LoadForBulkRemoval(idx_t thread_count);
+	//! EXPERIMENT: removes the given ART keys and row ids from the main index only. Returns false if it cannot.
+	bool RemoveKeysFromMainIndex(const pair<string, row_t> *keys, idx_t count, optional_idx active_checkpoint);
 	//! Returns whether the physical index enforces a unique constraint.
 	bool IsUnique() const;
 	//! Returns whether the physical index matches the foreign key columns and role.

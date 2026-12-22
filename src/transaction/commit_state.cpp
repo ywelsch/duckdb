@@ -68,6 +68,61 @@ bool CommitDropState::Empty() const {
 //===--------------------------------------------------------------------===//
 IndexDataRemover::IndexDataRemover(DuckTransaction &transaction_p, QueryContext context, IndexRemovalType removal_type)
     : transaction(transaction_p), context(context), removal_type(removal_type) {
+	// EXPERIMENT: DUCKDB_EXP_INDEX_SORT_BATCH=N removes committed deletes in key order, in batches of N rows.
+	if (removal_type == IndexRemovalType::MAIN_INDEX || removal_type == IndexRemovalType::MAIN_INDEX_ONLY) {
+		auto value = getenv("DUCKDB_EXP_INDEX_SORT_BATCH");
+		sort_batch = value ? idx_t(std::stoull(value)) : idx_t(0);
+	}
+}
+
+void IndexDataRemover::FlushSorted() {
+	if (!pending_table || pending_rows.empty()) {
+		return;
+	}
+	auto &table = *pending_table;
+	vector<pair<string, row_t>> keys;
+	keys.reserve(pending_rows.size());
+	for (idx_t offset = 0; offset < pending_rows.size(); offset += STANDARD_VECTOR_SIZE) {
+		auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, pending_rows.size() - offset);
+		Vector row_identifiers(LogicalType::ROW_TYPE, data_ptr_cast(pending_rows.data() + offset), count);
+		table.GetFirstIndexKeys(context, row_identifiers, count, keys);
+	}
+	pending_rows.clear();
+	std::sort(keys.begin(), keys.end());
+	if (removal_type == IndexRemovalType::MAIN_INDEX_ONLY) {
+		// Delete by the keys we already have, instead of fetching the rows again in key order.
+		auto checkpoint_id = transaction.GetTransactionManager().Cast<DuckTransactionManager>().GetActiveCheckpoint();
+		bool removed = true;
+		for (idx_t offset = 0; removed && offset < keys.size(); offset += STANDARD_VECTOR_SIZE) {
+			auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, keys.size() - offset);
+			try {
+				removed = table.RemoveKeysFromMainIndex(keys.data() + offset, count, checkpoint_id);
+			} catch (std::exception &ex) {
+				throw FatalException(ErrorData(ex).Message());
+			}
+			if (!removed && offset > 0) {
+				throw FatalException("could not remove the remaining keys from the index");
+			}
+		}
+		if (removed) {
+			return;
+		}
+	}
+	row_t row_numbers[STANDARD_VECTOR_SIZE];
+	idx_t count = 0;
+	for (auto &key : keys) {
+		row_numbers[count++] = key.second;
+		if (count == STANDARD_VECTOR_SIZE) {
+			Flush(table, row_numbers, count);
+			count = 0;
+		}
+	}
+	Flush(table, row_numbers, count);
+}
+
+void IndexDataRemover::FinishPending() {
+	FlushSorted();
+	pending_table = nullptr;
 }
 
 void IndexDataRemover::SkipTable(DataTable &table) {
@@ -85,6 +140,21 @@ void IndexDataRemover::PushDelete(DeleteInfo &info) {
 	}
 	if (skipped_tables.find(version_table) != skipped_tables.end()) {
 		// the indexes of this table are cleared at once
+		return;
+	}
+
+	if (sort_batch > 0) {
+		if (pending_table && pending_table.get() != &version_table) {
+			FlushSorted();
+		}
+		pending_table = version_table;
+		auto rows = info.is_consecutive ? nullptr : info.GetRows();
+		for (idx_t i = 0; i < info.count; i++) {
+			pending_rows.push_back(UnsafeNumericCast<int64_t>(info.base_row + (rows ? rows[i] : i)));
+		}
+		if (pending_rows.size() >= sort_batch) {
+			FlushSorted();
+		}
 		return;
 	}
 

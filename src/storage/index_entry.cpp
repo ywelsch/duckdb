@@ -7,6 +7,9 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/storage/table/append_state.hpp"
 #include "duckdb/execution/index/art/art.hpp"
+#include "duckdb/execution/index/art/art_key.hpp"
+#include "duckdb/storage/arena_allocator.hpp"
+#include <chrono>
 #include "duckdb/execution/index/index_lock.hpp"
 #include "duckdb/execution/index/unbound_index.hpp"
 #include "duckdb/main/config.hpp"
@@ -121,6 +124,88 @@ void IndexEntry::InitializeLocalIndexes(TableIndexList &delete_indexes, TableInd
 	append_indexes.AddIndex(bound_index.CreateEmptyCopy(constraint_type), index_oid);
 }
 
+//! EXPERIMENT: DUCKDB_EXP_INDEX_UNPIN=1 unpins index buffers under memory pressure, so they can be evicted.
+//! DUCKDB_EXP_INDEX_UNPIN=always unpins them after every removal, to test the pin and unpin paths.
+static bool ExperimentUnpinEnabled() {
+	static const bool enabled = [] {
+		auto value = getenv("DUCKDB_EXP_INDEX_UNPIN");
+		return value && (string(value) == "1" || string(value) == "always");
+	}();
+	return enabled;
+}
+
+static bool ExperimentUnpinAlways() {
+	static const bool always = [] {
+		auto value = getenv("DUCKDB_EXP_INDEX_UNPIN");
+		return value && string(value) == "always";
+	}();
+	return always;
+}
+
+static void UnpinUnderMemoryPressure(BoundIndex &index) {
+	if (!ExperimentUnpinEnabled() || index.GetIndexType() != ART::TYPE_NAME) {
+		return;
+	}
+	auto &buffer_manager = index.table_io_manager.GetIndexBlockManager().buffer_manager;
+	if (!ExperimentUnpinAlways() && buffer_manager.GetUsedMemory() * 4 < buffer_manager.GetMaxMemory() * 3) {
+		return;
+	}
+	auto &art = index.Cast<ART>();
+	IndexLock index_lock(art);
+	art.UnpinBuffers(index_lock);
+}
+
+void IndexEntry::LoadForBulkRemoval(idx_t thread_count) {
+	auto entry_lock = lock.GetExclusiveLock();
+	if (!owned_index->IsBound() || owned_index->GetIndexType() != ART::TYPE_NAME) {
+		return;
+	}
+	auto &art = owned_index->Cast<ART>();
+	IndexLock index_lock(art);
+	auto size = art.GetSizeOnDiskOnly(index_lock);
+	auto &buffer_manager = art.table_io_manager.GetIndexBlockManager().buffer_manager;
+	// Loading copies each block, so it briefly needs twice the size.
+	if (size == 0 || buffer_manager.GetUsedMemory() + 2 * size > buffer_manager.GetMaxMemory()) {
+		return;
+	}
+	auto start = std::chrono::steady_clock::now();
+	art.LoadBuffers(index_lock, thread_count);
+	if (getenv("DUCKDB_EXP_INDEX_TRACE")) {
+		auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+		fprintf(stderr, "EXP load: %llu MB with %llu threads in %lld ms, size on disk after %llu MB\n",
+		        (unsigned long long)(size >> 20), (unsigned long long)thread_count, (long long)ms.count(),
+		        (unsigned long long)(art.GetSizeOnDiskOnly(index_lock) >> 20));
+	}
+}
+
+bool IndexEntry::RemoveKeysFromMainIndex(const pair<string, row_t> *keys, idx_t count, optional_idx active_checkpoint) {
+	auto entry_lock = lock.GetExclusiveLock();
+	if (!owned_index->IsBound() || owned_index->GetIndexType() != ART::TYPE_NAME) {
+		return false;
+	}
+	auto &art = owned_index->Cast<ART>();
+	if (art.SupportsDeltaIndexes() && deltas.ShouldUse(active_checkpoint)) {
+		return false;
+	}
+	deleted_rows_owner = optional_idx();
+	{
+		ArenaAllocator arena(Allocator::DefaultAllocator());
+		unsafe_vector<ARTKey> art_keys(count);
+		unsafe_vector<ARTKey> row_id_keys(count);
+		for (idx_t i = 0; i < count; i++) {
+			art_keys[i] = ARTKey(data_ptr_cast(const_cast<char *>(keys[i].first.data())), keys[i].first.size());
+			row_id_keys[i] = ARTKey::CreateARTKey<row_t>(arena, keys[i].second);
+		}
+		IndexLock index_lock(art);
+		auto deleted = art.DeleteKeys(art_keys, row_id_keys, count, nullptr, nullptr);
+		if (deleted != count) {
+			throw InternalException("failed to remove %llu of %llu keys from the index", count - deleted, count);
+		}
+	}
+	UnpinUnderMemoryPressure(art);
+	return true;
+}
+
 void IndexEntry::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 	auto entry_lock = lock.GetExclusiveLock();
 	D_ASSERT(owned_index->IsBound());
@@ -136,6 +221,7 @@ void IndexEntry::AppendToDeleteIndexes(DataChunk &chunk, Vector &row_ids) {
 		}
 		throw InternalException("unexpected constraint violation on delete ART: ", result.Message());
 	}
+	UnpinUnderMemoryPressure(bound_index);
 }
 
 static void AppendIndexEntries(BoundIndex &index, DataChunk &chunk, Vector &row_ids) {
@@ -290,6 +376,10 @@ void IndexEntry::RemoveFromIndex(DataChunk &chunk, Vector &row_ids, const IndexR
 		ApplyIndexRemovalDuringCheckpoint(bound_index, deltas, chunk, row_ids, removal_type);
 	} else {
 		ApplyIndexRemoval(bound_index, deltas, chunk, row_ids, removal_type);
+	}
+	UnpinUnderMemoryPressure(bound_index);
+	if (auto deleted_rows = deltas.Find(IndexDeltaType::DELETED_ROWS_IN_USE)) {
+		UnpinUnderMemoryPressure(*deleted_rows);
 	}
 }
 

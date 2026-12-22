@@ -1284,6 +1284,19 @@ bool DataTable::CanRemoveAllFromIndexes(IndexRemovalType removal_type, optional_
 	return info->indexes.CanRemoveAllFromIndexes(removal_type, checkpoint_id, transaction_id);
 }
 
+void DataTable::GetFirstIndexKeys(const QueryContext &context, Vector &row_identifiers, idx_t count,
+                                  vector<pair<string, row_t>> &keys) {
+	row_groups->GetFirstIndexKeys(context, info->indexes, row_identifiers, count, keys);
+}
+
+bool DataTable::RemoveKeysFromMainIndex(const pair<string, row_t> *keys, idx_t count, optional_idx active_checkpoint) {
+	return info->indexes.RemoveKeysFromMainIndex(keys, count, active_checkpoint);
+}
+
+void DataTable::LoadIndexesForBulkRemoval(idx_t thread_count) {
+	info->indexes.LoadIndexesForBulkRemoval(thread_count);
+}
+
 bool DataTable::TryRemoveAllFromIndexes(IndexRemovalType removal_type, optional_idx checkpoint_id,
                                         transaction_t transaction_id) {
 	return info->indexes.TryRemoveAllFromIndexes(removal_type, checkpoint_id, transaction_id);

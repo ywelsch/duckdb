@@ -71,9 +71,12 @@ public:
 	void Verify();
 	//! Leaves the indexes of the table untouched, because they are cleared at once instead of row by row.
 	void SkipTable(DataTable &table);
+	//! EXPERIMENT: removes the batched rows in key order.
+	void FinishPending();
 
 private:
 	void Flush(DataTable &table, row_t *row_numbers, idx_t count);
+	void FlushSorted();
 
 private:
 	DuckTransaction &transaction;
@@ -86,6 +89,10 @@ private:
 	reference_map_t<DataTable, shared_ptr<DataTableInfo>> verify_indexes;
 	//! Tables whose indexes PushDelete leaves untouched
 	reference_set_t<DataTable> skipped_tables;
+	//! EXPERIMENT: rows batched for removal in key order
+	optional_ptr<DataTable> pending_table;
+	vector<row_t> pending_rows;
+	idx_t sort_batch = 0;
 };
 
 class CommitState {
@@ -95,6 +102,10 @@ public:
 
 public:
 	void CommitEntry(UndoFlags type, data_ptr_t data, CommitInfo &info);
+	//! EXPERIMENT: removes the rows batched for removal in key order.
+	void FinishIndexRemoval() {
+		index_data_remover.FinishPending();
+	}
 	void RevertCommit(UndoFlags type, data_ptr_t data);
 	void Flush();
 	void Verify();
