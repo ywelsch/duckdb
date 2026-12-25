@@ -15,6 +15,8 @@
 
 namespace duckdb {
 
+class StorageLockKey;
+
 struct CheckpointOptions {
 	CheckpointOptions()
 	    : wal_action(CheckpointWALAction::DONT_DELETE_WAL), action(CheckpointAction::CHECKPOINT_IF_REQUIRED),
@@ -30,6 +32,8 @@ struct CheckpointOptions {
 	VisibilityBound visibility_bound;
 	//! The commit lock, when the committing transaction holds it for the whole checkpoint (checkpoint instead of WAL)
 	optional_ptr<unique_lock<mutex>> commit_lock;
+	//! The exclusive vacuum lock, when this checkpoint was started as one that vacuums
+	optional_ptr<StorageLockKey> vacuum_lock;
 	//! Rewrite every metadata chain instead of reusing unchanged ones, so mostly-free blocks are freed
 	bool force_full_metadata_write = false;
 };

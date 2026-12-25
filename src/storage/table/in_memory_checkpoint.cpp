@@ -41,6 +41,9 @@ void InMemoryCheckpointer::CreateCheckpoint() {
 		    transaction_manager.GetLastCommit() >= transaction_manager.LowestVisibilityBound()) {
 			// an active snapshot still needs state a full checkpoint would vacuum away
 			options.type = CheckpointType::CONCURRENT_CHECKPOINT;
+			if (options.vacuum_lock) {
+				options.vacuum_lock->Reset();
+			}
 		}
 		active_checkpoint.Begin(options);
 	}

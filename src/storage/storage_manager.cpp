@@ -833,6 +833,9 @@ bool StorageManager::WALStartCheckpoint(MetaBlockPointer meta_block, CheckpointO
 	    transaction_manager.GetLastCommit() >= transaction_manager.LowestVisibilityBound()) {
 		// an active bounded snapshot still needs state a full checkpoint would vacuum away
 		options.type = CheckpointType::CONCURRENT_CHECKPOINT;
+		if (options.vacuum_lock) {
+			options.vacuum_lock->Reset();
+		}
 	}
 
 	// While holding the commit lock: any new commits are written to the next WAL
@@ -1477,6 +1480,7 @@ void SingleFileStorageManager::CreateCheckpoint(Context &context, CheckpointOpti
 				return;
 			}
 		}
+		options.vacuum_lock = vacuum_lock;
 	}
 
 	if (db.GetStorageExtension()) {
